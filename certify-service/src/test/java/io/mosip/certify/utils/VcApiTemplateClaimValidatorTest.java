@@ -131,4 +131,40 @@ public class VcApiTemplateClaimValidatorTest {
 
         VcApiTemplateClaimValidator.validateRequiredClaims(b64, Map.of("fullName", "Jane Doe"));
     }
+
+    @Test
+    public void extractRequiredClaimKeys_ignoresSdJwtSystemPlaceholders() {
+        String templateJson = """
+                {
+                  "iss": "${iss}",
+                  "vct": "${vct}",
+                  "cnf": "${cnf}",
+                  "fullName": "${fullName}",
+                  "idNumber": "${idNumber}"
+                }
+                """;
+        String b64 = Base64.encodeBase64String(templateJson.getBytes(StandardCharsets.UTF_8));
+
+        Set<String> keys = VcApiTemplateClaimValidator.extractRequiredClaimKeys(b64);
+
+        assertEquals(Set.of("fullName", "idNumber"), keys);
+        assertFalse(keys.contains("iss"));
+        assertFalse(keys.contains("vct"));
+        assertFalse(keys.contains("cnf"));
+    }
+
+    @Test
+    public void validateRequiredClaims_success_forSdJwtTemplateWithoutSystemClaims() {
+        String templateJson = """
+                {
+                  "iss": "${iss}",
+                  "vct": "${vct}",
+                  "cnf": "${cnf}",
+                  "fullName": "${fullName}"
+                }
+                """;
+        String b64 = Base64.encodeBase64String(templateJson.getBytes(StandardCharsets.UTF_8));
+
+        VcApiTemplateClaimValidator.validateRequiredClaims(b64, Map.of("fullName", "Jane Doe"));
+    }
 }

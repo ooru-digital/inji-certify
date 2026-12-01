@@ -17,12 +17,13 @@ public class VCApiIssueResponse {
      * <ul>
      *   <li>{@code ldp_vc} — JSON object (LDP verifiable credential with proof)</li>
      *   <li>{@code mso_mdoc} — base64url-encoded CBOR IssuerSigned mdoc string</li>
+     *   <li>{@code dc+sd-jwt} — SD-JWT string ({@code header.payload.sig~disclosure~...~})</li>
      * </ul>
      */
     private Object verifiableCredential;
 
     /**
-     * Credential format that was issued ({@code ldp_vc} or {@code mso_mdoc}).
+     * Credential format that was issued ({@code ldp_vc}, {@code mso_mdoc}, or {@code dc+sd-jwt}).
      */
     private String format;
 }

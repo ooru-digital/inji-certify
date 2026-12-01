@@ -5,6 +5,7 @@
  */
 package io.mosip.certify.utils;
 
+import io.mosip.certify.core.constants.Constants;
 import io.mosip.certify.core.constants.ErrorConstants;
 import io.mosip.certify.core.constants.VCDM2Constants;
 import io.mosip.certify.core.exception.CertifyException;
@@ -37,7 +38,7 @@ public final class VcApiTemplateClaimValidator {
 
     /**
      * Extracts claim keys required by the template (excludes system placeholders that
-     * Certify injects itself, e.g. {@code _doctype}, {@code _validFrom}, {@code validFrom}).
+     * Certify injects itself, e.g. {@code _doctype}, {@code validFrom}, SD-JWT {@code iss}/{@code vct}/{@code cnf}).
      */
     public static Set<String> extractRequiredClaimKeys(String base64VcTemplate) {
         if (StringUtils.isBlank(base64VcTemplate)) {
@@ -87,7 +88,11 @@ public final class VcApiTemplateClaimValidator {
                 || "envConfigs".equals(key)
                 || "templateName".equals(key)
                 || "DID_URL".equals(key)
-                || "didUrl".equals(key);
+                || "didUrl".equals(key)
+                // SD-JWT system params injected by VCApiTemplateIssuanceSupport.issueSdJwt
+                || Constants.ISSUER.equals(key)
+                || Constants.VCTYPE.equals(key)
+                || Constants.CONFIRMATION.equals(key);
     }
 
     private static boolean isPresentAndNonBlank(Object value) {

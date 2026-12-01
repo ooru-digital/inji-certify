@@ -65,16 +65,24 @@ public class SDJWT extends Credential{
          */
     @Override
     public String createCredential(Map<String, Object> updatedTemplateParams, String templateName) {
+        String templatedJSON = super.createCredential(updatedTemplateParams, templateName);
+        return createFromTemplatedJson(templatedJSON, templateName);
+    }
+
+    /**
+     * Builds an unsigned SD-JWT from already-rendered template JSON.
+     * Used by VC API after optional claim normalization (e.g. ISO {@code nbf}/{@code exp}).
+     */
+    public String createFromTemplatedJson(String templatedJSON, String templateName) {
         SDObjectBuilder sdObjectBuilder = new SDObjectBuilder();
         List<Disclosure> disclosures = new ArrayList<>();
         PlainHeader header = new PlainHeader();
         JsonNode node;
         String currentPath = "$";
 
-        String templatedJSON = super.createCredential(updatedTemplateParams, templateName);
-        List<String> sdPaths = super.vcFormatter.getSelectiveDisclosureInfo(templateName);   
+        List<String> sdPaths = super.vcFormatter.getSelectiveDisclosureInfo(templateName);
         try {
-            
+
             node = objectMapper.readTree(templatedJSON);
             List<String> presentSdPaths = new ArrayList<>();
             String template = null;

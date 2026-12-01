@@ -98,11 +98,12 @@ If needed for stricter W3C VC API interop, accept client `@context`/`type`/`issu
 
 - `options.credentialConfigurationId` required; must exist in `credential_config` (status `active`).
 - `credential` required; `credential.credentialSubject` required (non-empty).
-- Config `credentialFormat` = `ldp_vc` or `mso_mdoc`.
+- Config `credentialFormat` = `ldp_vc`, `mso_mdoc`, or `dc+sd-jwt`.
 - Claim keys must be compatible with onboarded `vcTemplate` placeholders.
-- Issuer / `@context` / `type` (LDP) or `docType` (mdoc) come from **template + issuer**, not from Client (client may still send them for VCALM shape).
+- Issuer / `@context` / `type` (LDP), `docType` (mdoc), or `sdJwtVct` (SD-JWT) come from **template + issuer / config**, not from Client (client may still send envelope fields for VCALM shape).
 - If both `validFrom` and `validUntil` are sent, both must be valid ISO-8601 and `validUntil > validFrom`. If only one is sent → `invalid_credential_validity`. If neither → server computes from `vc-expiry-duration`.
 - For `mso_mdoc`, production requires issuer KeyManager Document Signer (`mdocDsAppId`). Property DS is non-prod only (`mosip.certify.mdoc.allow-property-ds=true`). See [VC-API-mDoc-Support.md](./VC-API-mDoc-Support.md) and [mDoc-IACA-Verifier-Trust.md](./mDoc-IACA-Verifier-Trust.md).
+- For `dc+sd-jwt`, config must include `sdJwtVct` and `signatureAlgo`. See [VC-API-SD-JWT-Support.md](./VC-API-SD-JWT-Support.md).
 
 ### Response — format field
 
@@ -113,7 +114,7 @@ If needed for stricter W3C VC API interop, accept client `@context`/`type`/`issu
 }
 ```
 
-For mdoc, `verifiableCredential` is a **string** (base64url CBOR).
+For mdoc and SD-JWT, `verifiableCredential` is a **string** (base64url CBOR or SD-JWT compact form).
 
 ---
 
@@ -130,7 +131,7 @@ flowchart TB
 
     subgraph engine [Reused Certify engine]
         VF[VCFormatter + vcTemplate Velocity]
-        CF[CredentialFactory / W3CJsonLD]
+        CF[CredentialFactory / W3CJsonLD / SDJWT]
         ST[StatusListCredentialService]
         LD[CredentialLedgerService]
         KM[MOSIP Key Manager]
@@ -140,12 +141,13 @@ flowchart TB
     Support -->|ldp_vc| VF
     Support -->|ldp_vc| ST
     Support -->|ldp_vc| CF
+    Support -->|dc+sd-jwt| CF
     CF --> KM
     Support --> LD
     Support -->|mso_mdoc| MdocPath[MdocVcApiIssuanceSupport + KeyManager DS]
 ```
 
-See also [VC-API-mDoc-Support.md](./VC-API-mDoc-Support.md) for native `mso_mdoc` issuance on this API.
+See also [VC-API-mDoc-Support.md](./VC-API-mDoc-Support.md) for native `mso_mdoc` issuance and [VC-API-SD-JWT-Support.md](./VC-API-SD-JWT-Support.md) for `dc+sd-jwt` on this API.
 
 ### 3.2 Issue credential — sequence
 

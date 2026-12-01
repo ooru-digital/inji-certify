@@ -68,12 +68,12 @@ public class VCApiIssuanceService {
     }
 
     private Object toResponseCredential(VCApiTemplateIssuanceSupport.VCApiIssueResult result) {
-        if (VCFormats.MSO_MDOC.equals(result.format())) {
+        if (VCFormats.MSO_MDOC.equals(result.format()) || VCFormats.DC_SD_JWT.equals(result.format())) {
             if (result.credential() instanceof String credential) {
                 return credential;
             }
             throw new CertifyException(ErrorConstants.JSON_PROCESSING_ERROR,
-                    "Unable to convert mso_mdoc credential to response format");
+                    "Unable to convert " + result.format() + " credential to response format");
         }
         return toCredentialMap(result.credential());
     }

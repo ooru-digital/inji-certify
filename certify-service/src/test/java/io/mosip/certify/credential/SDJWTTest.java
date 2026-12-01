@@ -73,6 +73,23 @@ public class SDJWTTest {
     }
 
     @Test
+    public void createFromTemplatedJson_withNumericNbfExp_succeeds() {
+        String mockTemplateName = "mockTemplate";
+        String templateJson = "{"
+                + "\"nbf\": 1784874600,"
+                + "\"exp\": 1942674600,"
+                + "\"fullName\": \"Jane Doe\""
+                + "}";
+        when(mockFormatter.getSelectiveDisclosureInfo(mockTemplateName))
+                .thenReturn(Arrays.asList("$.fullName"));
+
+        String result = sdjwt.createFromTemplatedJson(templateJson, mockTemplateName);
+
+        assertNotNull(result);
+        assertTrue(result.contains("~"));
+    }
+
+    @Test
     public void should_throwCertifyException_when_sdClaimPathIsMissing() throws JsonProcessingException {
         String mockTemplateName = "mockTemplate";
         Map<String, Object> templateParams = new HashMap<>();

@@ -127,6 +127,30 @@ public class VCApiIssuanceServiceTest {
     }
 
     @Test
+    public void issue_returnsStringCredential_forSdJwt() throws Exception {
+        VCApiIssueRequest request = buildRequest("sdjwt-credential",
+                Map.of("fullName", "Jane Doe", "id", "did:jwk:holder"));
+        VcApiValidityResolver.ValidityWindow validity =
+                new VcApiValidityResolver.ValidityWindow("2026-01-01T00:00:00.000Z", "2028-01-01T00:00:00.000Z");
+
+        CredentialConfigurationDTO config = new CredentialConfigurationDTO();
+        config.setCredentialConfigKeyId("sdjwt-credential");
+        config.setCredentialFormat(VCFormats.DC_SD_JWT);
+        when(credentialConfigurationService.getCredentialConfigurationById("sdjwt-credential")).thenReturn(config);
+        when(vcApiValidityResolver.resolve(null, null)).thenReturn(validity);
+
+        String sdJwt = "eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJNb2NrIn0.sig~disclosure~";
+        when(vcApiTemplateIssuanceSupport.issueFromTemplate(eq(request.getCredential().getCredentialSubject()),
+                eq(config), eq(validity)))
+                .thenReturn(new VCApiTemplateIssuanceSupport.VCApiIssueResult(sdJwt, VCFormats.DC_SD_JWT));
+
+        VCApiIssueResponse response = vcApiIssuanceService.issue(request);
+
+        assertEquals(VCFormats.DC_SD_JWT, response.getFormat());
+        assertEquals(sdJwt, response.getVerifiableCredential());
+    }
+
+    @Test
     public void issue_returnsCredentialMapFromSignedVc() throws Exception {
         VCApiIssueRequest request = buildRequest("farmer-credential",
                 Map.of("fullName", "Jane Doe", "idNumber", "12345"));

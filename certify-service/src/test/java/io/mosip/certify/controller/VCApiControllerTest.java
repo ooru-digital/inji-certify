@@ -95,6 +95,25 @@ public class VCApiControllerTest {
     }
 
     @Test
+    public void issueCredential_returnsSdJwtStringCredential() throws Exception {
+        VCApiIssueRequest request = buildRequest("sdjwt-credential",
+                Map.of("fullName", "Jane Doe", "id", "did:jwk:eyJ..."));
+
+        VCApiIssueResponse response = new VCApiIssueResponse();
+        response.setFormat("dc+sd-jwt");
+        response.setVerifiableCredential("eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJNb2NrIn0.sig~disclosure~");
+        Mockito.when(vcApiIssuanceService.issue(Mockito.any())).thenReturn(response);
+
+        mockMvc.perform(post("/vc-api/credentials/issue")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.format").value("dc+sd-jwt"))
+                .andExpect(jsonPath("$.verifiableCredential")
+                        .value("eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJNb2NrIn0.sig~disclosure~"));
+    }
+
+    @Test
     public void issueCredential_withMissingCredential_thenFail() throws Exception {
         VCApiIssueRequest request = new VCApiIssueRequest();
         VCApiIssueOptions options = new VCApiIssueOptions();
@@ -163,11 +182,11 @@ public class VCApiControllerTest {
 
     @Test
     public void issueCredential_whenServiceThrowsUnsupportedFormat_thenFail() throws Exception {
-        VCApiIssueRequest request = buildRequest("sdjwt-config", Map.of("fullName", "Jane Doe"));
+        VCApiIssueRequest request = buildRequest("unknown-format-config", Map.of("fullName", "Jane Doe"));
 
         Mockito.when(vcApiIssuanceService.issue(Mockito.any()))
                 .thenThrow(new CertifyException(VCIErrorConstants.UNSUPPORTED_CREDENTIAL_FORMAT,
-                        "VC API supports ldp_vc and mso_mdoc credential formats"));
+                        "VC API supports ldp_vc, mso_mdoc and dc+sd-jwt credential formats"));
 
         mockMvc.perform(post("/vc-api/credentials/issue")
                         .contentType(MediaType.APPLICATION_JSON)

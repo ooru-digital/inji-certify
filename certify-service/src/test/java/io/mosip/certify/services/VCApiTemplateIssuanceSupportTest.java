@@ -15,7 +15,9 @@ import io.mosip.certify.core.constants.VCIErrorConstants;
 import io.mosip.certify.core.dto.CredentialConfigurationDTO;
 import io.mosip.certify.core.exception.CertifyException;
 import io.mosip.certify.core.spi.CredentialLedgerService;
+import io.mosip.certify.core.constants.Constants;
 import io.mosip.certify.credential.CredentialFactory;
+import io.mosip.certify.credential.SDJWT;
 import io.mosip.certify.credential.W3CJsonLD;
 import io.mosip.certify.entity.Issuer;
 import io.mosip.certify.mdoc.MdocVcApiIssuanceSupport;
@@ -42,6 +44,7 @@ import java.util.Optional;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -121,11 +124,98 @@ public class VCApiTemplateIssuanceSupportTest {
     @Test
     public void issueFromTemplate_throwsCertifyException_whenUnsupportedFormat() {
         CredentialConfigurationDTO config = ldpConfig();
-        config.setCredentialFormat(VCFormats.DC_SD_JWT);
+        config.setCredentialFormat("unknown_format");
 
         CertifyException ex = assertThrows(CertifyException.class,
                 () -> support.issueFromTemplate(Map.of("fullName", "Jane Doe"), config, DEFAULT_VALIDITY));
         assertEquals(VCIErrorConstants.UNSUPPORTED_CREDENTIAL_FORMAT, ex.getErrorCode());
+    }
+
+    @Test
+    public void issueFromTemplate_success_withDcSdJwtFormat() {
+        CredentialConfigurationDTO config = sdJwtConfig();
+        Map<String, Object> credentialSubject = Map.of("fullName", "Jane Doe", "id", "did:jwk:eyJ...");
+        when(credentialCacheKeyGenerator.generateKeyFromCredentialConfigKeyId(config.getCredentialConfigKeyId()))
+                .thenReturn(TEMPLATE_NAME);
+
+        SDJWT mockSdJwt = mock(SDJWT.class);
+        when(credentialFactory.getCredential(VCFormats.DC_SD_JWT)).thenReturn(Optional.of(mockSdJwt));
+        ArgumentCaptor<Map<String, Object>> paramsCaptor = ArgumentCaptor.forClass(Map.class);
+        when(vcFormatter.format(paramsCaptor.capture())).thenReturn(
+                "{\"nbf\":\"2026-07-24T06:30:00.000Z\",\"exp\":\"2031-07-24T06:30:00.000Z\",\"fullName\":\"Jane Doe\"}");
+        when(mockSdJwt.createFromTemplatedJson(anyString(), eq(TEMPLATE_NAME)))
+                .thenReturn("eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJNb2NrIn0.~disclosure~");
+        when(vcFormatter.getProofAlgorithm(TEMPLATE_NAME)).thenReturn("ES256");
+        when(vcFormatter.getAppID(TEMPLATE_NAME)).thenReturn("testAppId");
+        when(vcFormatter.getRefID(TEMPLATE_NAME)).thenReturn("testRefId");
+        when(vcFormatter.getSignatureCryptoSuite(TEMPLATE_NAME)).thenReturn(null);
+
+        VCResult mockVcResult = new VCResult();
+        mockVcResult.setCredential("eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJNb2NrIn0.sig~disclosure~");
+        when(mockSdJwt.addProof(anyString(), eq(""), anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(mockVcResult);
+
+        VCApiTemplateIssuanceSupport.VCApiIssueResult result =
+                support.issueFromTemplate(credentialSubject, config, DEFAULT_VALIDITY);
+
+        assertEquals(VCFormats.DC_SD_JWT, result.format());
+        assertEquals("eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJNb2NrIn0.sig~disclosure~", result.credential());
+        Map<String, Object> params = paramsCaptor.getValue();
+        assertEquals("https://example.com/MockIdentityCredential", params.get(Constants.VCTYPE));
+        assertEquals("https://test.issuer", params.get(Constants.ISSUER));
+        Object cnf = params.get(Constants.CONFIRMATION);
+        assertNotNull(cnf);
+        if (cnf instanceof Map<?, ?> cnfMap) {
+            assertEquals("did:jwk:eyJ...", cnfMap.get("kid"));
+        } else if (cnf instanceof JSONObject cnfJson) {
+            assertEquals("did:jwk:eyJ...", cnfJson.getString("kid"));
+        } else {
+            throw new AssertionError("Unexpected cnf type: " + cnf.getClass());
+        }
+        ArgumentCaptor<String> normalizedJsonCaptor = ArgumentCaptor.forClass(String.class);
+        verify(mockSdJwt).createFromTemplatedJson(normalizedJsonCaptor.capture(), eq(TEMPLATE_NAME));
+        assertTrue(normalizedJsonCaptor.getValue().contains("\"nbf\":"));
+        assertTrue(!normalizedJsonCaptor.getValue().contains("2026-07-24T06:30:00.000Z"));
+        verify(credentialFactory).getCredential(VCFormats.DC_SD_JWT);
+        verify(mdocVcApiIssuanceSupport, never()).issue(any(), any(), any(), any());
+    }
+
+    @Test
+    public void issueFromTemplate_omitsCnf_whenSdJwtSubjectIdAbsent() {
+        CredentialConfigurationDTO config = sdJwtConfig();
+        when(credentialCacheKeyGenerator.generateKeyFromCredentialConfigKeyId(config.getCredentialConfigKeyId()))
+                .thenReturn(TEMPLATE_NAME);
+
+        SDJWT mockSdJwt = mock(SDJWT.class);
+        when(credentialFactory.getCredential(VCFormats.DC_SD_JWT)).thenReturn(Optional.of(mockSdJwt));
+        ArgumentCaptor<Map<String, Object>> paramsCaptor = ArgumentCaptor.forClass(Map.class);
+        when(vcFormatter.format(paramsCaptor.capture())).thenReturn("{\"fullName\":\"Jane Doe\"}");
+        when(mockSdJwt.createFromTemplatedJson(anyString(), eq(TEMPLATE_NAME)))
+                .thenReturn("eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJNb2NrIn0.~");
+        when(vcFormatter.getProofAlgorithm(TEMPLATE_NAME)).thenReturn("ES256");
+        when(vcFormatter.getAppID(TEMPLATE_NAME)).thenReturn("testAppId");
+        when(vcFormatter.getRefID(TEMPLATE_NAME)).thenReturn("testRefId");
+        when(vcFormatter.getSignatureCryptoSuite(TEMPLATE_NAME)).thenReturn(null);
+
+        VCResult mockVcResult = new VCResult();
+        mockVcResult.setCredential("eyJhbGciOiJFUzI1NiJ9.eyJ2Y3QiOiJNb2NrIn0.sig~");
+        when(mockSdJwt.addProof(anyString(), eq(""), anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(mockVcResult);
+
+        support.issueFromTemplate(Map.of("fullName", "Jane Doe"), config, DEFAULT_VALIDITY);
+
+        assertNull(paramsCaptor.getValue().get(Constants.CONFIRMATION));
+    }
+
+    @Test
+    public void issueFromTemplate_throws_whenSdJwtVctMissing() {
+        CredentialConfigurationDTO config = sdJwtConfig();
+        config.setSdJwtVct(null);
+
+        CertifyException ex = assertThrows(CertifyException.class,
+                () -> support.issueFromTemplate(Map.of("fullName", "Jane Doe"), config, DEFAULT_VALIDITY));
+        assertEquals(ErrorConstants.DC_SD_JWT_MANDATORY_FIELDS_MISSING, ex.getErrorCode());
+        verify(credentialFactory, never()).getCredential(anyString());
     }
 
     @Test
@@ -330,6 +420,16 @@ public class VCApiTemplateIssuanceSupportTest {
         config.setCredentialConfigKeyId("mdl-credential");
         config.setCredentialFormat(VCFormats.MSO_MDOC);
         config.setDocType("org.iso.18013.5.1.mDL");
+        config.setIssuerId("farmer");
+        return config;
+    }
+
+    private CredentialConfigurationDTO sdJwtConfig() {
+        CredentialConfigurationDTO config = new CredentialConfigurationDTO();
+        config.setCredentialConfigKeyId("sdjwt-credential");
+        config.setCredentialFormat(VCFormats.DC_SD_JWT);
+        config.setSdJwtVct("https://example.com/MockIdentityCredential");
+        config.setSignatureAlgo("ES256");
         config.setIssuerId("farmer");
         return config;
     }

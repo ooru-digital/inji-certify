@@ -20,10 +20,12 @@ import io.mosip.certify.core.exception.CertifyException;
 import io.mosip.certify.core.spi.CredentialLedgerService;
 import io.mosip.certify.credential.Credential;
 import io.mosip.certify.credential.CredentialFactory;
+import io.mosip.certify.credential.SDJWT;
 import io.mosip.certify.entity.Issuer;
 import io.mosip.certify.mdoc.MdocVcApiIssuanceSupport;
 import io.mosip.certify.utils.CredentialCacheKeyGenerator;
 import io.mosip.certify.utils.LedgerUtils;
+import io.mosip.certify.utils.VcApiSdJwtClaimsNormalizer;
 import io.mosip.certify.utils.VcApiTemplateClaimValidator;
 import io.mosip.certify.utils.VcApiValidityResolver;
 import io.mosip.certify.vcformatters.VCFormatter;
@@ -113,8 +115,11 @@ public class VCApiTemplateIssuanceSupport {
             String credential = mdocVcApiIssuanceSupport.issue(credentialSubject, config, issuer, validity);
             return new VCApiIssueResult(credential, VCFormats.MSO_MDOC);
         }
+        if (VCFormats.DC_SD_JWT.equals(format)) {
+            return issueSdJwt(credentialSubject, config, validity);
+        }
         throw new CertifyException(VCIErrorConstants.UNSUPPORTED_CREDENTIAL_FORMAT,
-                "VC API supports ldp_vc and mso_mdoc credential formats; got: " + format);
+                "VC API supports ldp_vc, mso_mdoc and dc+sd-jwt credential formats; got: " + format);
     }
 
     private VCApiIssueResult issueLdpVc(Map<String, Object> credentialSubject, CredentialConfigurationDTO config,
@@ -169,6 +174,85 @@ public class VCApiTemplateIssuanceSupport {
             throw new CertifyException(ErrorConstants.JSON_PROCESSING_ERROR,
                     "Invalid JSON data encountered during credential generation");
         }
+    }
+
+    private VCApiIssueResult issueSdJwt(Map<String, Object> credentialSubject, CredentialConfigurationDTO config,
+                                        VcApiValidityResolver.ValidityWindow validity) {
+        if (StringUtils.isBlank(config.getSdJwtVct())) {
+            throw new CertifyException(ErrorConstants.DC_SD_JWT_MANDATORY_FIELDS_MISSING,
+                    "sdJwtVct is required on credential configuration for dc+sd-jwt issuance");
+        }
+
+        String templateName = resolveTemplateName(config.getCredentialConfigKeyId());
+        Issuer issuer = issuerResolver.resolve(config.getIssuerId());
+        JSONObject jsonObject = new JSONObject(credentialSubject);
+        jsonObject.put(Constants.TYPE, config.getSdJwtVct());
+
+        Map<String, Object> templateParams = buildSdJwtTemplateParams(credentialSubject, templateName, jsonObject,
+                issuer, config, validity);
+        Credential cred = credentialFactory.getCredential(VCFormats.DC_SD_JWT)
+                .orElseThrow(() -> new CertifyException(VCIErrorConstants.UNSUPPORTED_CREDENTIAL_FORMAT));
+
+        try {
+            Map<String, Object> updatedTemplateParams = toJsonMap(templateParams);
+            Map<String, Object> rootContext = new HashMap<>(templateParams);
+            updatedTemplateParams.put("rootContext", rootContext);
+            updatedTemplateParams.put("envConfigs", velocityEnvConfig.getEnvConfigs());
+
+            // Velocity → VC-API-only ISO→epoch for nbf/exp/iat → SD-JWT assembly (CredIssuer templates).
+            if (!(cred instanceof SDJWT sdJwtCredential)) {
+                throw new CertifyException(VCIErrorConstants.UNSUPPORTED_CREDENTIAL_FORMAT,
+                        "Expected SDJWT credential handler for dc+sd-jwt");
+            }
+            updatedTemplateParams.put(Constants.TEMPLATE_NAME, templateName);
+            String templatedJson = vcFormatter.format(updatedTemplateParams);
+            String normalizedJson = VcApiSdJwtClaimsNormalizer.normalizeIsoNumericDateClaims(templatedJson);
+            String unsignedCredential = sdJwtCredential.createFromTemplatedJson(normalizedJson, templateName);
+
+            ZonedDateTime issuanceTime = ZonedDateTime.now(ZoneOffset.UTC);
+            String time = issuanceTime.format(DateTimeFormatter.ofPattern(Constants.UTC_DATETIME_PATTERN));
+            if (isLedgerEnabled) {
+                storeLedger(jsonObject, templateParams, time, issuer);
+            }
+
+            VCResult<?> result = cred.addProof(unsignedCredential, "",
+                    vcFormatter.getProofAlgorithm(templateName),
+                    vcFormatter.getAppID(templateName),
+                    vcFormatter.getRefID(templateName),
+                    issuer.getDidUrl(),
+                    vcFormatter.getSignatureCryptoSuite(templateName));
+
+            if (!(result.getCredential() instanceof String signedSdJwt)) {
+                throw new CertifyException(ErrorConstants.JSON_PROCESSING_ERROR,
+                        "Unable to convert dc+sd-jwt credential to response format");
+            }
+            return new VCApiIssueResult(signedSdJwt, VCFormats.DC_SD_JWT);
+        } catch (JSONException e) {
+            log.error("VC API SD-JWT credential generation failed: {}", e.getMessage(), e);
+            throw new CertifyException(ErrorConstants.JSON_PROCESSING_ERROR,
+                    "Invalid JSON data encountered during SD-JWT credential generation");
+        } catch (CertifyException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("VC API SD-JWT issuance failed: {}", e.getMessage(), e);
+            throw new CertifyException(ErrorConstants.VC_ISSUANCE_FAILED,
+                    "Failed to issue dc+sd-jwt credential via VC API");
+        }
+    }
+
+    private Map<String, Object> buildSdJwtTemplateParams(Map<String, Object> credentialSubject, String templateName,
+                                                         JSONObject jsonObject, Issuer issuer,
+                                                         CredentialConfigurationDTO config,
+                                                         VcApiValidityResolver.ValidityWindow validity) {
+        Map<String, Object> templateParams = buildTemplateParams(credentialSubject, templateName, jsonObject, issuer,
+                validity);
+        templateParams.put(Constants.VCTYPE, config.getSdJwtVct());
+        templateParams.put(Constants.ISSUER, issuer.getIdentifier());
+        Object holderId = credentialSubject.get(VCDMConstants.ID);
+        if (holderId != null && StringUtils.isNotBlank(holderId.toString())) {
+            templateParams.put(Constants.CONFIRMATION, Map.of("kid", holderId.toString()));
+        }
+        return templateParams;
     }
 
     private Map<String, Object> buildTemplateParams(Map<String, Object> credentialSubject, String templateName,
@@ -238,8 +322,9 @@ public class VCApiTemplateIssuanceSupport {
     }
 
     /**
-     * @param credential signed credential — {@link JsonLDObject} for ldp_vc, {@link String} for mso_mdoc
-     * @param format     {@link VCFormats#LDP_VC} or {@link VCFormats#MSO_MDOC}
+     * @param credential signed credential — {@link JsonLDObject} for ldp_vc,
+     *                   {@link String} for mso_mdoc / dc+sd-jwt
+     * @param format     {@link VCFormats#LDP_VC}, {@link VCFormats#MSO_MDOC}, or {@link VCFormats#DC_SD_JWT}
      */
     public record VCApiIssueResult(Object credential, String format) {
     }

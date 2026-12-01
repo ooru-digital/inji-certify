@@ -249,13 +249,15 @@ public class CredentialConfigurationServiceImpl implements CredentialConfigurati
         if (!StringUtils.hasText(issuer.getKeyManagerAppId())) {
             return;
         }
+        // dc+sd-jwt forbids signatureCryptoSuite; never copy the issuer's LDP suite onto it.
+        boolean copyCryptoSuite = !VCFormats.DC_SD_JWT.equals(credentialConfig.getCredentialFormat());
         if (!IssuerConstants.DEFAULT_ISSUER_ID.equals(issuer.getIssuerId())) {
             credentialConfig.setKeyManagerAppId(issuer.getKeyManagerAppId());
             credentialConfig.setKeyManagerRefId(issuer.getKeyManagerRefId());
             if (!StringUtils.hasText(credentialConfig.getSignatureAlgo())) {
                 credentialConfig.setSignatureAlgo(issuer.getSignatureAlgo());
             }
-            if (!StringUtils.hasText(credentialConfig.getSignatureCryptoSuite())) {
+            if (copyCryptoSuite && !StringUtils.hasText(credentialConfig.getSignatureCryptoSuite())) {
                 credentialConfig.setSignatureCryptoSuite(issuer.getSignatureCryptoSuite());
             }
             return;
@@ -266,7 +268,7 @@ public class CredentialConfigurationServiceImpl implements CredentialConfigurati
             if (!StringUtils.hasText(credentialConfig.getSignatureAlgo())) {
                 credentialConfig.setSignatureAlgo(issuer.getSignatureAlgo());
             }
-            if (!StringUtils.hasText(credentialConfig.getSignatureCryptoSuite())) {
+            if (copyCryptoSuite && !StringUtils.hasText(credentialConfig.getSignatureCryptoSuite())) {
                 credentialConfig.setSignatureCryptoSuite(issuer.getSignatureCryptoSuite());
             }
         }

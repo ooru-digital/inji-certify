@@ -11,7 +11,7 @@ Design and implementation notes for native `mso_mdoc` issuance on the W3C VC API
 | Item | Description |
 |------|-------------|
 | **API** | `POST /v1/certify/vc-api/credentials/issue` |
-| **Formats** | `ldp_vc` (existing) and `mso_mdoc` (this work) |
+| **Formats** | `ldp_vc`, `mso_mdoc` (this work), and `dc+sd-jwt` (see [VC-API-SD-JWT-Support.md](./VC-API-SD-JWT-Support.md)) |
 | **Auth** | API key (`X-API-Key`) |
 | **Signing (mdoc)** | **Production:** issuer KeyManager Document Signer (`mdoc_ds_*`). **Non-prod only:** property DS when `mosip.certify.mdoc.allow-property-ds=true` |
 
@@ -221,7 +221,7 @@ flowchart TB
 | `mdoc_ds_key_invalid` | Bad format / Base64 / key parse |
 | `mdoc_local_cose_sign_failed` | COSE signing failure (property DS) |
 | `mdoc_doctype_required` | Config missing `docType` |
-| `unsupported_credential_format` | Format other than `ldp_vc` / `mso_mdoc` |
+| `unsupported_credential_format` | Format other than `ldp_vc` / `mso_mdoc` / `dc+sd-jwt` |
 | `mdoc_pki_provisioning_failed` | IACA/DS KeyManager provisioning failed during onboarding |
 | `mdoc_ds_rotation_failed` | Document Signer rotation failed |
 | `mdoc_iaca_not_configured` | Cannot export IACA (missing refs / load failure) |
