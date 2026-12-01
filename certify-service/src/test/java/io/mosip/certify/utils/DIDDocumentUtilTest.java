@@ -85,6 +85,8 @@ class DIDDocumentUtilTest {
 
     @Test
     void testGenerateVerificationMethodEd25519Signature2018ViaReflection() {
+        // 4527 / CredIssuer parity: EdDSA always emits Ed25519VerificationKey2020 + multibase
+        // (never Key2018+multibase, which breaks external verifiers).
         Map<String, Object> verificationMethod = ReflectionTestUtils.invokeMethod(
                 didDocumentUtil,
                 "generateVerificationMethod",
@@ -96,7 +98,7 @@ class DIDDocumentUtilTest {
         );
 
         assertNotNull(verificationMethod);
-        assertEquals("Ed25519VerificationKey2018", verificationMethod.get("type"));
+        assertEquals("Ed25519VerificationKey2020", verificationMethod.get("type"));
         assertEquals(DID_URL + "#kid-2018", verificationMethod.get("id"));
         assertNotNull(verificationMethod.get("publicKeyMultibase"));
     }

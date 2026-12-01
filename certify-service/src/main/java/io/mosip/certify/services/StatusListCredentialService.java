@@ -67,6 +67,9 @@ public class StatusListCredentialService {
     @Value("${mosip.certify.domain.url}")
     private String domainUrl;
 
+    @Value("${server.servlet.path:/v1/certify}")
+    private String servletPath;
+
     @Value("#{${mosip.certify.statuslist.size-in-kb:16}}") // value in kb
     private long statusListSizeInKB;
 
@@ -162,7 +165,7 @@ public class StatusListCredentialService {
         try {
             // Generate unique ID for status list
             String id = UUID.randomUUID().toString();
-            String statusListId = domainUrl + "/v1/certify/credentials/status-list/" + id;
+            String statusListId = buildStatusListCredentialUrl(id);
 
             // Create the template data for the status list VC
             JSONObject statusListData = new JSONObject();
@@ -344,7 +347,7 @@ public class StatusListCredentialService {
         }
 
         JSONObject credentialStatus = new JSONObject();
-            String statusId = domainUrl + "/v1/certify/credentials/status-list/" + statusList.getId();
+        String statusId = buildStatusListCredentialUrl(statusList.getId());
         credentialStatus.put("id", statusId + "#" + assignedIndex);
         credentialStatus.put("type", "BitstringStatusListEntry");
         credentialStatus.put("statusPurpose", statusPurpose);
@@ -378,6 +381,27 @@ public class StatusListCredentialService {
             throw new CertifyException(errorConstant);
         }
         return vcResult.getCredential().toString();
+    }
+
+    /**
+     * Public status-list credential URL.
+     * Uses {@code mosip.certify.domain.url} + {@code server.servlet.path} without
+     * doubling the servlet path when {@code domain.url} already ends with it
+     * (e.g. {@code http://localhost:8090/v1/certify}).
+     * Shape-1 gateways ({@code https://host/certify}) still produce
+     * {@code /certify/v1/certify/credentials/status-list/...}, which nginx maps.
+     */
+    String buildStatusListCredentialUrl(String statusListId) {
+        String base = domainUrl == null ? "" : domainUrl.replaceAll("/+$", "");
+        String path = (servletPath == null || servletPath.isBlank()) ? "/v1/certify" : servletPath;
+        if (!path.startsWith("/")) {
+            path = "/" + path;
+        }
+        path = path.replaceAll("/+$", "");
+        if (!base.endsWith(path)) {
+            base = base + path;
+        }
+        return base + "/credentials/status-list/" + statusListId;
     }
 
     private SigningContext resolveSigningContext(Issuer issuer) {

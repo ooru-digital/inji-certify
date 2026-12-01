@@ -28,7 +28,6 @@ import org.bouncycastle.jcajce.provider.asymmetric.edec.BCEdDSAPublicKey;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import io.ipfs.multibase.Multibase;
 import io.mosip.certify.core.constants.ErrorConstants;
-import io.mosip.certify.core.constants.SignatureAlg;
 import io.mosip.certify.core.constants.VCFormats;
 import io.mosip.certify.core.exception.CertifyException;
 import lombok.extern.slf4j.Slf4j;
@@ -219,7 +218,9 @@ public class DIDDocumentUtil {
 
         Map<String, Object> verificationMethod = switch (signatureAlgo) {
             case JWSAlgorithm.ES256K -> generateECK1VerificationMethod(publicKey, didUrl);
-            case JWSAlgorithm.EdDSA -> generateEd25519VerificationMethod(publicKey, didUrl, signatureCryptoSuite);
+            // Always Ed25519VerificationKey2020 + multibase (4527 / CredIssuer wallet parity).
+            // Do not emit Key2018+multibase — that combination breaks external verifiers.
+            case JWSAlgorithm.EdDSA -> generateEd25519VerificationMethod(publicKey, didUrl);
             case JWSAlgorithm.RS256 -> generateRSAVerificationMethod(publicKey, didUrl);
             case JWSAlgorithm.ES256 -> generateECR1VerificationMethod(publicKey, didUrl);
             default -> throw new CertifyException(ErrorConstants.UNSUPPORTED_ALGORITHM,
@@ -267,8 +268,7 @@ public class DIDDocumentUtil {
         }
     }
 
-    private static Map<String, Object> generateEd25519VerificationMethod(PublicKey publicKey, String didUrl,
-                                                                         String signatureCryptoSuite) {
+    private static Map<String, Object> generateEd25519VerificationMethod(PublicKey publicKey, String didUrl) {
         BCEdDSAPublicKey edKey = (BCEdDSAPublicKey) publicKey;
         byte[] rawBytes = edKey.getPointEncoding();
         byte[] multicodecBytes = HexFormat.of().parseHex(MULTICODEC_PREFIX);
@@ -278,10 +278,7 @@ public class DIDDocumentUtil {
         String publicKeyMultibase = Multibase.encode(Multibase.Base.Base58BTC, finalBytes);
 
         Map<String, Object> verificationMethod = new HashMap<>();
-        String verificationKeyType = SignatureAlg.ED25519_SIGNATURE_SUITE_2018.equals(signatureCryptoSuite)
-                ? "Ed25519VerificationKey2018"
-                : "Ed25519VerificationKey2020";
-        verificationMethod.put("type", verificationKeyType);
+        verificationMethod.put("type", "Ed25519VerificationKey2020");
         verificationMethod.put("controller", didUrl);
         verificationMethod.put("publicKeyMultibase", publicKeyMultibase);
 

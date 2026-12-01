@@ -57,6 +57,7 @@ public class StatusListCredentialServiceTest {
         ReflectionTestUtils.setField(service, "entityManager", entityManager);
         ReflectionTestUtils.setField(service, "didUrl", "did:example:issuer");
         ReflectionTestUtils.setField(service, "domainUrl", "https://example.com");
+        ReflectionTestUtils.setField(service, "servletPath", "/v1/certify");
         ReflectionTestUtils.setField(service, "statusListSizeInKB", 2L);
         ReflectionTestUtils.setField(service, "signatureCryptoSuite", "Ed25519Signature2020");
         ReflectionTestUtils.setField(service, "signatureAlgo", "EdDSA");
@@ -64,6 +65,26 @@ public class StatusListCredentialServiceTest {
         Map<String, List<List<String>>> keyAliasMapper = new HashMap<>();
         keyAliasMapper.put("EdDSA", Arrays.asList(Arrays.asList("appId")));
         ReflectionTestUtils.setField(service, "keyAliasMapper", keyAliasMapper);
+    }
+
+    @Test
+    public void buildStatusListCredentialUrl_appendsServletPath() {
+        assertEquals("https://example.com/v1/certify/credentials/status-list/abc",
+                service.buildStatusListCredentialUrl("abc"));
+    }
+
+    @Test
+    public void buildStatusListCredentialUrl_doesNotDoubleServletPath() {
+        ReflectionTestUtils.setField(service, "domainUrl", "https://example.com/v1/certify");
+        assertEquals("https://example.com/v1/certify/credentials/status-list/abc",
+                service.buildStatusListCredentialUrl("abc"));
+    }
+
+    @Test
+    public void buildStatusListCredentialUrl_shape1GatewayPrefix() {
+        ReflectionTestUtils.setField(service, "domainUrl", "https://host/certify");
+        assertEquals("https://host/certify/v1/certify/credentials/status-list/abc",
+                service.buildStatusListCredentialUrl("abc"));
     }
 
     @Test

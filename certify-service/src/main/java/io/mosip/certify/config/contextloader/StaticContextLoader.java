@@ -6,6 +6,8 @@ import com.apicatalog.jsonld.document.Document;
 import com.apicatalog.jsonld.document.JsonDocument;
 import com.apicatalog.jsonld.loader.DocumentLoader;
 import com.apicatalog.jsonld.loader.DocumentLoaderOptions;
+import com.danubetech.dataintegrity.jsonld.DataIntegrityContexts;
+import info.weboftrust.ldsignatures.jsonld.LDSecurityContexts;
 import jakarta.json.Json;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonReader;
@@ -24,6 +26,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -49,7 +52,15 @@ public final class StaticContextLoader implements DocumentLoader {
     private final ResourceLoader resourceLoader;
     private final HttpClient httpClient;
 
+    /** Configured / remote cache (subject to maxEntries + TTL). */
     private final ConcurrentHashMap<String, CacheEntry> cache = new ConcurrentHashMap<>();
+
+    /**
+     * Bundled danubetech / ld-signatures contexts (4527 parity). Kept separate so
+     * library seeds do not consume {@code maxEntries} of the runtime cache.
+     * Configured property mappings still win when both define the same IRI.
+     */
+    private final ConcurrentHashMap<String, JsonObject> libraryContexts = new ConcurrentHashMap<>();
 
     public StaticContextLoader(JsonLdContextLoaderProperties jsonLdProps, ResourceLoader resourceLoader) {
         this.jsonLdProps = jsonLdProps;
@@ -60,6 +71,10 @@ public final class StaticContextLoader implements DocumentLoader {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
 
+        // Match 4527 parity: seed danubetech / ld-signatures bundled suite contexts so
+        // URDNA2015 at sign time expands the same IRIs verifiers resolve from W3C/w3id.
+        seedLibraryContexts(DataIntegrityContexts.CONTEXTS);
+        seedLibraryContexts(LDSecurityContexts.CONTEXTS);
         preloadConfiguredContexts();
     }
 
@@ -72,21 +87,27 @@ public final class StaticContextLoader implements DocumentLoader {
         URI normalized = url.normalize();
         String iri = normalized.toString();
 
-        // 1) Cache hit
+        // 1) Runtime cache hit (configured/remote)
         JsonObject cached = fetchCachedContext(iri);
         if (cached != null) {
-            return JsonDocument.of(cached);
+            return jsonDocumentWithUrl(cached, normalized);
         }
 
-        // 2) Configured mapping
+        // 2) Configured mapping (overrides library seed for the same IRI)
         JsonLdContextLoaderProperties.Context configured = jsonLdProps.getContexts().get(iri);
         if (configured != null) {
             Document doc = loadFromResource(normalized, configured.getResource(), options);
             cacheDocument(iri, doc, configured.isCache());
-            return doc;
+            return withDocumentUrl(doc, normalized);
         }
 
-        // 3) Remote fetch for unmapped contexts
+        // 3) Library seed (4527 DataIntegrity / LDSecurity bundles)
+        JsonObject library = libraryContexts.get(iri);
+        if (library != null) {
+            return jsonDocumentWithUrl(library, normalized);
+        }
+
+        // 4) Remote fetch for unmapped contexts
         if (!jsonLdProps.getRemote().isEnabled()) {
             throw new JsonLdError(JsonLdErrorCode.LOADING_DOCUMENT_FAILED,
                     "No configured mapping for context: " + iri + " and remote loading is disabled.");
@@ -101,7 +122,29 @@ public final class StaticContextLoader implements DocumentLoader {
 
         Document doc = fetchRemoteDocument(normalized);
         cacheDocument(iri, doc, true);
-        return doc;
+        return withDocumentUrl(doc, normalized);
+    }
+
+    private void seedLibraryContexts(Map<URI, JsonDocument> contexts) {
+        if (contexts == null || contexts.isEmpty()) {
+            return;
+        }
+        int seeded = 0;
+        for (Map.Entry<URI, JsonDocument> entry : contexts.entrySet()) {
+            URI uri = entry.getKey();
+            JsonDocument document = entry.getValue();
+            if (uri == null || document == null) {
+                continue;
+            }
+            String iri = uri.normalize().toString();
+            JsonObject json = extractJsonObject(document);
+            if (json == null) {
+                continue;
+            }
+            libraryContexts.putIfAbsent(iri, json);
+            seeded++;
+        }
+        log.info("Seeded {} JSON-LD contexts from library bundles for LDP signing parity", seeded);
     }
 
     private void preloadConfiguredContexts() {
@@ -114,6 +157,24 @@ public final class StaticContextLoader implements DocumentLoader {
                 log.warn("Failed to preload JSON-LD context {} from {}", iri, cfg.getResource(), e);
             }
         });
+    }
+
+    private static Document withDocumentUrl(Document document, URI documentUrl) throws JsonLdError {
+        if (!(document instanceof JsonDocument jsonDocument)) {
+            return document;
+        }
+        if (documentUrl != null) {
+            jsonDocument.setDocumentUrl(documentUrl);
+        }
+        return jsonDocument;
+    }
+
+    private static JsonDocument jsonDocumentWithUrl(JsonObject json, URI documentUrl) throws JsonLdError {
+        JsonDocument document = JsonDocument.of(json);
+        if (documentUrl != null) {
+            document.setDocumentUrl(documentUrl);
+        }
+        return document;
     }
 
     private Document loadFromResource(URI contextIri, String resourceLocation, DocumentLoaderOptions options) throws JsonLdError {
@@ -148,7 +209,7 @@ public final class StaticContextLoader implements DocumentLoader {
                     throw new JsonLdError(JsonLdErrorCode.LOADING_DOCUMENT_FAILED,
                             "Context must be a JSON object at: " + resourceLocation + " (for " + contextIri + ")");
                 }
-                return JsonDocument.of(obj);
+                return jsonDocumentWithUrl(obj, contextIri);
             }
 
         } catch (JsonLdError e) {
@@ -224,7 +285,7 @@ public final class StaticContextLoader implements DocumentLoader {
                 throw new JsonLdError(JsonLdErrorCode.LOADING_DOCUMENT_FAILED,
                         "Remote context must be a JSON object: " + originalUri);
             }
-            return JsonDocument.of(obj);
+            return jsonDocumentWithUrl(obj, originalUri);
         } catch (JsonLdError e) {
             throw e;
         } catch (Exception e) {

@@ -2,7 +2,6 @@ package io.mosip.certify.credential;
 
 import java.net.URI;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -97,13 +96,13 @@ public class W3CJsonLD extends Credential{
             validFrom = ZonedDateTime.now(ZoneOffset.UTC)
                     .format(DateTimeFormatter.ofPattern(Constants.UTC_DATETIME_PATTERN));
         }
-        // TODO: VC Data Model spec doesn't specify a single date format or a
-        //  timezone restriction, this will have to be supported timely.
+        // Parse UTC timestamps as UTC (not system default zone) so proof.created
+        // matches validFrom and external verifiers reconstruct the same instant.
         Date createDate = Date
                 .from(LocalDateTime
                         .parse(validFrom,
                                 DateTimeFormatter.ofPattern(Constants.UTC_DATETIME_PATTERN))
-                        .atZone(ZoneId.systemDefault()).toInstant());
+                        .atZone(ZoneOffset.UTC).toInstant());
 
         CertificateResponseDTO certificateResponseDTO = didDocumentUtil.getCertificateDataResponseDto(appID, refID);
         String kid = certificateResponseDTO.getKeyId();
