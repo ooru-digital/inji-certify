@@ -5,9 +5,12 @@ import io.mosip.certify.core.constants.IarConstants;
 import io.mosip.certify.core.constants.IarStatus;
 import io.mosip.certify.core.dto.*;
 import io.mosip.certify.core.exception.CertifyException;
+import io.mosip.certify.core.exception.InvalidDpopHeaderException;
 import io.mosip.certify.core.spi.IarService;
+import io.mosip.certify.dpop.DpopProofValidator;
 import io.mosip.certify.services.OAuthAuthorizationServerMetadataService;
 import io.mosip.certify.services.PreAuthorizedCodeService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -17,6 +20,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 
@@ -31,11 +36,14 @@ public class OAuthController {
     private final IarService iarService;
     private final OAuthAuthorizationServerMetadataService oAuthAuthorizationServerMetadataService;
     private final PreAuthorizedCodeService preAuthorizedCodeService;
+    private final DpopProofValidator dpopProofValidator;
 
     @Autowired
     public OAuthController(IarService iarService,
                            OAuthAuthorizationServerMetadataService oAuthAuthorizationServerMetadataService,
-                           PreAuthorizedCodeService preAuthorizedCodeService) {
+                           PreAuthorizedCodeService preAuthorizedCodeService,
+                           DpopProofValidator dpopProofValidator) {
+        this.dpopProofValidator = dpopProofValidator;
         this.iarService = iarService;
         this.oAuthAuthorizationServerMetadataService = oAuthAuthorizationServerMetadataService;
         this.preAuthorizedCodeService = preAuthorizedCodeService;
@@ -100,7 +108,8 @@ public class OAuthController {
     @PostMapping(value = "/oauth/token",
                  consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE,
                  produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<OAuthTokenResponse> processTokenRequest(@RequestParam Map<String, String> params)
+    public ResponseEntity<OAuthTokenResponse> processTokenRequest(@RequestParam Map<String, String> params,
+                                                                  HttpServletRequest httpRequest)
             throws CertifyException {
         log.info("Received OAuth token request");
         try {
@@ -117,7 +126,9 @@ public class OAuthController {
                 tokenRequest.setGrant_type(grantType);
                 tokenRequest.setPre_authorized_code(params.get("pre-authorized_code"));
                 tokenRequest.setTx_code(params.get("tx_code"));
-                response = preAuthorizedCodeService.exchangePreAuthorizedCode(tokenRequest);
+                // Validated before the code is redeemed, so a bad proof does not burn the code.
+                String dpopJkt = resolveDpopBinding(httpRequest);
+                response = preAuthorizedCodeService.exchangePreAuthorizedCode(tokenRequest, dpopJkt);
             } else if (IarConstants.GRANT_TYPE_AUTHORIZATION_CODE.equals(grantType)) {
                 if (StringUtils.isBlank(params.get("code"))) {
                     throw new CertifyException("invalid_request", "code is required");
@@ -149,5 +160,19 @@ public class OAuthController {
             throw e;
         }
     }
-}
 
+    /**
+     * RFC 9449 §5: a token request carrying a DPoP proof gets a token bound to the proof's key.
+     * Returns that key's thumbprint, or null when the client sent no proof (an unbound Bearer token).
+     */
+    private String resolveDpopBinding(HttpServletRequest httpRequest) {
+        List<String> proofs = Collections.list(httpRequest.getHeaders(Constants.DPOP));
+        if (proofs.isEmpty()) {
+            return null;
+        }
+        if (proofs.size() > 1) {
+            throw new InvalidDpopHeaderException("Exactly one DPoP header is allowed");
+        }
+        return dpopProofValidator.validateTokenRequestProof(proofs.get(0), httpRequest);
+    }
+}

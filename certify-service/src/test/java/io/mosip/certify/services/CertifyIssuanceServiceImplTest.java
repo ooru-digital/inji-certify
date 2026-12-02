@@ -532,6 +532,18 @@ public class CertifyIssuanceServiceImplTest {
     }
 
     @Test
+    public void getCredential_UnknownCredentialConfigurationId_Fail() {
+        request = createValidCredentialRequest(DEFAULT_FORMAT_LDP);
+        request.setCredentialConfigId("no-such-configuration");
+        when(parsedAccessToken.isActive()).thenReturn(true);
+        when(parsedAccessToken.getClaims()).thenReturn(claimsFromAccessToken);
+
+        // OID4VCI 1.0 §8.3.1.2 names a dedicated error code for this case.
+        CertifyException ex = assertThrows(CertifyException.class, () -> issuanceService.getCredential(request));
+        assertEquals(VCIErrorConstants.UNKNOWN_CREDENTIAL_CONFIGURATION, ex.getErrorCode());
+    }
+
+    @Test
     public void getCredential_InvalidProof_Fail() {
         request = createValidCredentialRequest(DEFAULT_FORMAT_LDP);
         when(parsedAccessToken.isActive()).thenReturn(true);

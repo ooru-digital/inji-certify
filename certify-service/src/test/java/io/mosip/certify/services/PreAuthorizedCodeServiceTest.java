@@ -321,7 +321,7 @@ public class PreAuthorizedCodeServiceTest {
         when(vciCacheService.getPreAuthCodeData(preAuthCode)).thenReturn(codeData);
         when(vciCacheService.claimPreAuthCode(preAuthCode)).thenReturn(true);
         when(vciCacheService.setPreAuthTransaction(anyString(), any(PreAuthTransaction.class))).thenReturn(null);
-        when(accessTokenJwtUtil.generateSignedJwt(anyString(), anyString(), anyString(), anyString(), anyString(), anyInt()))
+        when(accessTokenJwtUtil.generateSignedJwt(anyString(), anyString(), anyString(), anyString(), anyString(), anyInt(), isNull()))
                 .thenReturn("test.jwt.token");
 
         OAuthTokenResponse response = preAuthorizedCodeService.exchangePreAuthorizedCode(tokenRequest);
@@ -335,6 +335,29 @@ public class PreAuthorizedCodeServiceTest {
         verify(vciCacheService).getPreAuthCodeData(preAuthCode);
         verify(vciCacheService).claimPreAuthCode(preAuthCode);
         verify(vciCacheService).setPreAuthTransaction(anyString(), any(PreAuthTransaction.class));
+    }
+
+    @Test
+    public void exchangePreAuthorizedCode_WithDpopKey_IssuesBoundDpopToken() throws Exception {
+        String preAuthCode = "test-pre-auth-code";
+        OAuthTokenRequest tokenRequest = new OAuthTokenRequest();
+        tokenRequest.setGrant_type(Constants.PRE_AUTHORIZED_CODE_GRANT_TYPE);
+        tokenRequest.setPre_authorized_code(preAuthCode);
+        PreAuthCodeData codeData = PreAuthCodeData.builder()
+                .credentialConfigurationId(CONFIG_ID)
+                .claims(new HashMap<>(Map.of("name", "John Doe")))
+                .createdAt(System.currentTimeMillis())
+                .expiresAt(System.currentTimeMillis() + 600000)
+                .build();
+        when(vciCacheService.getPreAuthCodeData(preAuthCode)).thenReturn(codeData);
+        when(vciCacheService.claimPreAuthCode(preAuthCode)).thenReturn(true);
+        when(accessTokenJwtUtil.generateSignedJwt(anyString(), anyString(), anyString(), anyString(), anyString(), anyInt(),
+                eq("jkt-thumbprint"))).thenReturn("bound.jwt.token");
+
+        OAuthTokenResponse response = preAuthorizedCodeService.exchangePreAuthorizedCode(tokenRequest, "jkt-thumbprint");
+
+        Assert.assertEquals("bound.jwt.token", response.getAccessToken());
+        Assert.assertEquals("DPoP", response.getTokenType());
     }
 
     @Test
@@ -360,7 +383,7 @@ public class PreAuthorizedCodeServiceTest {
         when(vciCacheService.getPreAuthCodeData(preAuthCode)).thenReturn(codeData);
         when(vciCacheService.claimPreAuthCode(preAuthCode)).thenReturn(true);
         when(vciCacheService.setPreAuthTransaction(anyString(), any(PreAuthTransaction.class))).thenReturn(null);
-        when(accessTokenJwtUtil.generateSignedJwt(anyString(), anyString(), anyString(), anyString(), anyString(), anyInt()))
+        when(accessTokenJwtUtil.generateSignedJwt(anyString(), anyString(), anyString(), anyString(), anyString(), anyInt(), isNull()))
                 .thenReturn("test.jwt.token");
 
         OAuthTokenResponse response = preAuthorizedCodeService.exchangePreAuthorizedCode(tokenRequest);

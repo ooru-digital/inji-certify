@@ -1,5 +1,6 @@
 package io.mosip.certify.core.dto;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
@@ -20,6 +21,9 @@ public class MetaDataDisplayDTO {
 
     @Data
     public static class Logo {
+        // OpenID4VCI 1.0 names this field "uri". Configurations stored before that rename carry "url";
+        // accepting it here lets those rows load and be advertised under the spec name.
+        @JsonAlias("url")
         private String uri;
 
         @JsonProperty("alt_text")

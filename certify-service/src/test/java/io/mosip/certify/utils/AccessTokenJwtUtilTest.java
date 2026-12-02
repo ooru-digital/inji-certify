@@ -78,6 +78,31 @@ public class AccessTokenJwtUtilTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    public void should_addCnfJkt_when_dpopKeyGiven() throws Exception {
+        ArgumentCaptor<Object> payload = ArgumentCaptor.forClass(Object.class);
+
+        accessTokenJwtUtil.generateSignedJwt("subject-data", "test_scope", null,
+                "https://issuer", "https://audience", 300, "jkt-thumbprint");
+
+        org.mockito.Mockito.verify(objectMapper).writeValueAsString(payload.capture());
+        java.util.Map<String, Object> claims = (java.util.Map<String, Object>) payload.getValue();
+        assertEquals(java.util.Map.of("jkt", "jkt-thumbprint"), claims.get("cnf"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void should_omitCnf_when_noDpopKey() throws Exception {
+        ArgumentCaptor<Object> payload = ArgumentCaptor.forClass(Object.class);
+
+        accessTokenJwtUtil.generateSignedJwt("subject-data", "test_scope", null,
+                "https://issuer", "https://audience", 300);
+
+        org.mockito.Mockito.verify(objectMapper).writeValueAsString(payload.capture());
+        org.junit.Assert.assertFalse(((java.util.Map<String, Object>) payload.getValue()).containsKey("cnf"));
+    }
+
+    @Test
     public void should_buildRequestWithRs256AndCorrectAppId_when_generatingJwt() {
         ArgumentCaptor<JWSSignatureRequestDto> captor = ArgumentCaptor.forClass(JWSSignatureRequestDto.class);
 

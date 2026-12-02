@@ -57,6 +57,16 @@ public class IssuerServiceImpl {
         return response;
     }
 
+    /**
+     * Returns the issuer IACA's current CRL (DER) for its mdoc CRL distribution point.
+     */
+    public byte[] getMdocCrl(String issuerId) {
+        Issuer issuer = issuerRepository.findById(issuerId)
+                .orElseThrow(() -> new CertifyException(ErrorConstants.ISSUER_NOT_FOUND,
+                        "Issuer not found: " + issuerId));
+        return mdocPkiService.exportCrl(issuer);
+    }
+
     @Transactional
     public IssuerDTO updateIssuer(String issuerId, IssuerUpdateRequest request) {
         Issuer issuer = issuerRepository.findById(issuerId)
