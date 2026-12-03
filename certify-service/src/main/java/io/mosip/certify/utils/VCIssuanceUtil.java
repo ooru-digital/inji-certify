@@ -127,7 +127,7 @@ public class VCIssuanceUtil {
 
         CredentialConfigurationSupportedDTO credentialConfig = supportedCredentials.get(credentialConfigId);
         if(credentialConfig == null) {
-            throw new CertifyException(VCIErrorConstants.INVALID_CREDENTIAL_REQUEST,
+            throw new CertifyException(VCIErrorConstants.UNKNOWN_CREDENTIAL_CONFIGURATION,
                     "No credential configuration found for credential_configuration_id");
         }
 

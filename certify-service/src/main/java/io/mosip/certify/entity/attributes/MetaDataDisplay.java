@@ -1,5 +1,6 @@
 package io.mosip.certify.entity.attributes;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -28,6 +29,9 @@ public class MetaDataDisplay implements Serializable {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class Logo implements Serializable {
+        // OpenID4VCI 1.0 names this field "uri". Configurations stored before that rename carry "url";
+        // accepting it here lets those rows load and be advertised under the spec name.
+        @JsonAlias("url")
         private String uri;
 
         @JsonProperty("alt_text")

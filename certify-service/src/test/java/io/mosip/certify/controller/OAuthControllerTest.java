@@ -5,7 +5,9 @@ import io.mosip.certify.core.constants.InteractionType;
 import io.mosip.certify.core.dto.*;
 import io.mosip.certify.core.exception.CertifyException;
 import io.mosip.certify.core.spi.IarService;
+import io.mosip.certify.core.exception.InvalidDpopHeaderException;
 import io.mosip.certify.core.spi.JwksService;
+import io.mosip.certify.dpop.DpopProofValidator;
 import io.mosip.certify.filter.AccessTokenValidationFilter;
 import io.mosip.certify.services.OAuthAuthorizationServerMetadataService;
 import io.mosip.certify.services.PreAuthorizedCodeService;
@@ -25,6 +27,7 @@ import java.util.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -53,6 +56,9 @@ class OAuthControllerTest {
 
     @MockBean
     private PreAuthorizedCodeService preAuthorizedCodeService;
+
+    @MockBean
+    private DpopProofValidator dpopProofValidator;
 
     @BeforeEach
     void setUp() {
@@ -414,6 +420,67 @@ class OAuthControllerTest {
                 .andExpect(jsonPath("$.status").value("require_interaction"));
 
         verify(iarService, times(1)).handleIarRequest(any(IarRequest.class));
+    }
+
+    @Test
+    void preAuthTokenRequest_withDpopProof_bindsTokenToProofKey() throws Exception {
+        OAuthTokenResponse bound = new OAuthTokenResponse();
+        bound.setAccessToken("bound.jwt");
+        bound.setTokenType("DPoP");
+        when(dpopProofValidator.validateTokenRequestProof(eq("proof.jwt"), any())).thenReturn("jkt-1");
+        when(preAuthorizedCodeService.exchangePreAuthorizedCode(any(), eq("jkt-1"))).thenReturn(bound);
+
+        mockMvc.perform(post("/oauth/token")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .header("DPoP", "proof.jwt")
+                .param("grant_type", "urn:ietf:params:oauth:grant-type:pre-authorized_code")
+                .param("pre-authorized_code", "code-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token_type").value("DPoP"));
+    }
+
+    @Test
+    void preAuthTokenRequest_withoutDpopProof_issuesUnboundToken() throws Exception {
+        OAuthTokenResponse bearer = new OAuthTokenResponse();
+        bearer.setAccessToken("bearer.jwt");
+        bearer.setTokenType("Bearer");
+        when(preAuthorizedCodeService.exchangePreAuthorizedCode(any(), isNull())).thenReturn(bearer);
+
+        mockMvc.perform(post("/oauth/token")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .param("grant_type", "urn:ietf:params:oauth:grant-type:pre-authorized_code")
+                .param("pre-authorized_code", "code-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token_type").value("Bearer"));
+        verifyNoInteractions(dpopProofValidator);
+    }
+
+    @Test
+    void preAuthTokenRequest_withInvalidDpopProof_returnsInvalidDpopProofAndKeepsCode() throws Exception {
+        when(dpopProofValidator.validateTokenRequestProof(anyString(), any()))
+                .thenThrow(new InvalidDpopHeaderException("DPoP proof htu does not match the request URI"));
+
+        mockMvc.perform(post("/oauth/token")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .header("DPoP", "proof.jwt")
+                .param("grant_type", "urn:ietf:params:oauth:grant-type:pre-authorized_code")
+                .param("pre-authorized_code", "code-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid_dpop_proof"));
+        // The code is redeemed only after the proof is accepted, so a bad proof does not burn it.
+        verifyNoInteractions(preAuthorizedCodeService);
+    }
+
+    @Test
+    void preAuthTokenRequest_withTwoDpopHeaders_isRejected() throws Exception {
+        mockMvc.perform(post("/oauth/token")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .header("DPoP", "proof.one", "proof.two")
+                .param("grant_type", "urn:ietf:params:oauth:grant-type:pre-authorized_code")
+                .param("pre-authorized_code", "code-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid_dpop_proof"));
+        verifyNoInteractions(preAuthorizedCodeService);
     }
 
     @Test

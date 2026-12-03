@@ -271,6 +271,17 @@ public class PreAuthorizedCodeService {
      * Exchange pre-authorized code for access token
      */
     public OAuthTokenResponse exchangePreAuthorizedCode(OAuthTokenRequest request) {
+        return exchangePreAuthorizedCode(request, null);
+    }
+
+    /**
+     * Exchange pre-authorized code for an access token, bound to the client's DPoP key when
+     * {@code dpopJkt} is given (RFC 9449 §5): the token then carries {@code cnf.jkt} and is
+     * issued with token_type DPoP.
+     *
+     * @param dpopJkt thumbprint of the key that signed the token request's DPoP proof, or null
+     */
+    public OAuthTokenResponse exchangePreAuthorizedCode(OAuthTokenRequest request, String dpopJkt) {
         Set<ConstraintViolation<OAuthTokenRequest>> violations =
                 validator.validate(request);
 
@@ -286,7 +297,7 @@ public class PreAuthorizedCodeService {
         validateTokenRequest(request, codeData);
 
         // Generate access token
-        String accessToken = generateAccessToken(codeData);
+        String accessToken = generateAccessToken(codeData, dpopJkt);
 
         long currentTime = System.currentTimeMillis();
 
@@ -301,7 +312,7 @@ public class PreAuthorizedCodeService {
 
         OAuthTokenResponse response = new OAuthTokenResponse();
         response.setAccessToken(accessToken);
-        response.setTokenType("Bearer");
+        response.setTokenType(StringUtils.hasText(dpopJkt) ? Constants.SCHEME_DPOP : Constants.SCHEME_BEARER);
         response.setExpiresIn(accessTokenExpirySeconds);
         return response;
     }
@@ -344,7 +355,7 @@ public class PreAuthorizedCodeService {
      * Generate a signed JWT access token for pre-authorized code flow.
      * Calls AccessTokenJwtUtil.generateSignedJwt directly with raw parameters.
      */
-    private String generateAccessToken(PreAuthCodeData codeData) {
+    private String generateAccessToken(PreAuthCodeData codeData, String dpopJkt) {
         try {
             String claimsJson = objectMapper.writeValueAsString(codeData.getClaims());
             String credentialConfigId = codeData.getCredentialConfigurationId();
@@ -378,7 +389,8 @@ public class PreAuthorizedCodeService {
                     "",
                     oauthIssuer,
                     oauthAudience,
-                    accessTokenExpirySeconds
+                    accessTokenExpirySeconds,
+                    dpopJkt
             );
         } catch (Exception e) {
             log.error("Failed to generate access token for pre-authorized code flow", e);

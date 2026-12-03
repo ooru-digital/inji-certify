@@ -74,6 +74,26 @@ public class VCIssuanceControllerTest {
     }
 
     @Test
+    public void getVerifiableCredential_withCredentialIdentifier_thenUnknownCredentialIdentifier() throws Exception {
+        // Certify issues no credential_identifiers, so any one a wallet sends is unknown (OID4VCI 1.0 §8.3.1.2).
+        mockMvc.perform(post("/issuance/credential")
+                        .content("{\"credential_identifier\":\"random-id\",\"proofs\":{\"jwt\":[\"dummy_jwt_proof\"]}}")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(VCIErrorConstants.UNKNOWN_CREDENTIAL_IDENTIFIER));
+        Mockito.verifyNoInteractions(vcIssuanceService);
+    }
+
+    @Test
+    public void getVerifiableCredential_withBothIdentifierAndConfigId_thenFail() throws Exception {
+        mockMvc.perform(post("/issuance/credential")
+                        .content("{\"credential_identifier\":\"random-id\",\"credential_configuration_id\":\"cfg\",\"proofs\":{\"jwt\":[\"dummy_jwt_proof\"]}}")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(VCIErrorConstants.INVALID_CREDENTIAL_REQUEST));
+    }
+
+    @Test
     public void getVerifiableCredential_withInvalid_CredentialConfigId_thenFail() throws Exception {
         CredentialRequest credentialRequest = new CredentialRequest();
         credentialRequest.setCredentialConfigId(null);

@@ -171,4 +171,49 @@ public class OAuthAuthorizationServerMetadataServiceTest {
         List<String> expectedCodeChallengeMethods = Arrays.asList("S256");
         assertEquals("Code challenge methods should be parsed correctly", expectedCodeChallengeMethods, result.getCodeChallengeMethodsSupported());
     }
+
+    @Test
+    public void getOAuthAuthorizationServerMetadata_WithoutAuthorizationEndpoint_OmitsIt() {
+        OAuthAuthorizationServerMetadataDTO result = oAuthAuthorizationServerMetadataService.getOAuthAuthorizationServerMetadata();
+
+        assertNull(result.getAuthorizationEndpoint());
+    }
+
+    @Test
+    public void getOAuthAuthorizationServerMetadata_WithAuthorizationEndpoint_PublishesIt() {
+        ReflectionTestUtils.setField(oAuthAuthorizationServerMetadataService, "authorizationEndpoint", " https://auth.example.com/authorize ");
+
+        OAuthAuthorizationServerMetadataDTO result = oAuthAuthorizationServerMetadataService.getOAuthAuthorizationServerMetadata();
+
+        assertEquals("https://auth.example.com/authorize", result.getAuthorizationEndpoint());
+    }
+
+    @Test
+    public void getOAuthAuthorizationServerMetadata_WithNoAuthorizationOrInteractiveEndpoint_DropsCodeGrant() {
+        ReflectionTestUtils.setField(oAuthAuthorizationServerMetadataService, "interactiveAuthorizationEndpoint", "");
+        ReflectionTestUtils.setField(oAuthAuthorizationServerMetadataService, "grantTypesSupported",
+                "authorization_code,urn:ietf:params:oauth:grant-type:pre-authorized_code");
+        ReflectionTestUtils.setField(oAuthAuthorizationServerMetadataService, "responseTypesSupported", "code");
+
+        OAuthAuthorizationServerMetadataDTO result = oAuthAuthorizationServerMetadataService.getOAuthAuthorizationServerMetadata();
+
+        assertEquals(List.of("urn:ietf:params:oauth:grant-type:pre-authorized_code"), result.getGrantTypesSupported());
+        assertTrue(result.getResponseTypesSupported().isEmpty());
+    }
+
+    @Test
+    public void getOAuthAuthorizationServerMetadata_AdvertisesDpopAlgorithmsEnforced() {
+        io.mosip.certify.dpop.DpopProofValidator validator = new io.mosip.certify.dpop.DpopProofValidator();
+        ReflectionTestUtils.setField(validator, "allowedAlgorithms", Arrays.asList("ES256", "EdDSA"));
+        ReflectionTestUtils.setField(oAuthAuthorizationServerMetadataService, "dpopProofValidator", validator);
+
+        OAuthAuthorizationServerMetadataDTO metadata = oAuthAuthorizationServerMetadataService.getOAuthAuthorizationServerMetadata();
+
+        assertEquals(Arrays.asList("ES256", "EdDSA"), metadata.getDpopSigningAlgValuesSupported());
+    }
+
+    @Test
+    public void getOAuthAuthorizationServerMetadata_WithoutDpopValidator_OmitsDpopAlgorithms() {
+        assertNull(oAuthAuthorizationServerMetadataService.getOAuthAuthorizationServerMetadata().getDpopSigningAlgValuesSupported());
+    }
 }

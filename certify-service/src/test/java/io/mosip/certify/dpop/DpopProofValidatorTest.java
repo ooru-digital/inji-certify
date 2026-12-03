@@ -540,6 +540,52 @@ class DpopProofValidatorTest {
                 boundClaims(xJkt), request), "X25519");
     }
 
+    // ---------- token endpoint (RFC 9449 §5) ----------
+
+    private MockHttpServletRequest tokenRequest() {
+        MockHttpServletRequest tokenRequest = new MockHttpServletRequest();
+        tokenRequest.setMethod("POST");
+        tokenRequest.setRequestURI("/oauth/token");
+        return tokenRequest;
+    }
+
+    private JWTClaimsSet.Builder tokenProofClaims() {
+        return new JWTClaimsSet.Builder()
+                .jwtID("token-jti-1")
+                .issueTime(new Date())
+                .claim("htm", "POST")
+                .claim("htu", DOMAIN_URL + "/oauth/token");
+    }
+
+    @Test
+    void tokenRequestProof_returnsThumbprintOfProofKey() throws Exception {
+        String proof = signProof(walletKey, tokenProofClaims().build(), walletKey.toPublicJWK(), "dpop+jwt", JWSAlgorithm.ES256);
+
+        assertEquals(walletJkt, validator.validateTokenRequestProof(proof, tokenRequest()));
+    }
+
+    @Test
+    void tokenRequestProof_rejectsReplay() throws Exception {
+        String proof = signProof(walletKey, tokenProofClaims().build(), walletKey.toPublicJWK(), "dpop+jwt", JWSAlgorithm.ES256);
+        validator.validateTokenRequestProof(proof, tokenRequest());
+
+        assertInvalid(() -> validator.validateTokenRequestProof(proof, tokenRequest()), "already been used");
+    }
+
+    @Test
+    void tokenRequestProof_rejectsProofForAnotherEndpoint() throws Exception {
+        String proof = signProof(walletKey, defaultClaims().build(), walletKey.toPublicJWK(), "dpop+jwt", JWSAlgorithm.ES256);
+
+        assertInvalid(() -> validator.validateTokenRequestProof(proof, tokenRequest()), "htu");
+    }
+
+    @Test
+    void tokenRequestProof_rejectsMissingJti() throws Exception {
+        String proof = signProof(walletKey, tokenProofClaims().jwtID(null).build(), walletKey.toPublicJWK(), "dpop+jwt", JWSAlgorithm.ES256);
+
+        assertInvalid(() -> validator.validateTokenRequestProof(proof, tokenRequest()), "jti");
+    }
+
     private JWTClaimsSet.Builder defaultClaims() {
         return new JWTClaimsSet.Builder()
                 .jwtID("jti-1")

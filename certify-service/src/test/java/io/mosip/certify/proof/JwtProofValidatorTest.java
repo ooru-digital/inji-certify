@@ -256,6 +256,37 @@ class JwtProofValidatorTest {
                 "Unrelated aud must be rejected");
     }
 
+    @Test
+    public void testValidate_AnonymousToken_ToleratesProofIss() throws Exception {
+        IssuerContext issuerContext = new IssuerContext();
+        Issuer issuer = new Issuer();
+        issuer.setIssuerId("CHAIN-EHCZP");
+        issuer.setIdentifier("https://issuer.example.com/certify");
+        issuerContext.setCurrent(issuer);
+        ReflectionTestUtils.setField(jwtProofValidator, "issuerContext", issuerContext);
+
+        // The proof carries iss "test-client"; an anonymous pre-authorized token has no client_id.
+        String jwt = createValidJWTWithAudience("https://issuer.example.com/certify/CHAIN-EHCZP");
+
+        assertTrue(jwtProofValidator.validate("", "test-nonce", jwt, proofConfiguration),
+                "iss must not be matched against an empty client_id");
+    }
+
+    @Test
+    public void testValidate_ClientBoundToken_RejectsMismatchedProofIss() throws Exception {
+        IssuerContext issuerContext = new IssuerContext();
+        Issuer issuer = new Issuer();
+        issuer.setIssuerId("CHAIN-EHCZP");
+        issuer.setIdentifier("https://issuer.example.com/certify");
+        issuerContext.setCurrent(issuer);
+        ReflectionTestUtils.setField(jwtProofValidator, "issuerContext", issuerContext);
+
+        String jwt = createValidJWTWithAudience("https://issuer.example.com/certify/CHAIN-EHCZP");
+
+        assertFalse(jwtProofValidator.validate("another-client", "test-nonce", jwt, proofConfiguration),
+                "iss must still equal the token's client_id when the token has one");
+    }
+
     private String createValidJWTWithAudience(String audience) throws Exception {
         RSAKey rsaJWK = new RSAKeyGenerator(2048)
                 .keyID(UUID.randomUUID().toString())

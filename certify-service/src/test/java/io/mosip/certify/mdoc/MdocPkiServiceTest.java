@@ -19,7 +19,10 @@ import io.mosip.kernel.keymanagerservice.dto.UploadCertificateRequestDto;
 import io.mosip.kernel.keymanagerservice.entity.KeyPolicy;
 import io.mosip.kernel.keymanagerservice.repository.KeyPolicyRepository;
 import io.mosip.kernel.keymanagerservice.service.KeymanagerService;
+import org.bouncycastle.asn1.ASN1OctetString;
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
 import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -35,6 +38,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Security;
 import java.security.cert.CertificateFactory;
+import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -44,7 +48,9 @@ import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -152,6 +158,11 @@ public class MdocPkiServiceTest {
         assertNotNull(dsCert.getExtensionValue(Extension.issuerAlternativeName.getId()));
         assertEquals(List.of("1.0.18013.5.1.2"), dsCert.getExtendedKeyUsage());
         assertTrue(dsCert.getCriticalExtensionOIDs().contains(Extension.extendedKeyUsage.getId()));
+        // ISO/IEC 18013-5 Table B.3: only keyUsage and extendedKeyUsage may be critical on a DS certificate.
+        assertFalse(dsCert.getCriticalExtensionOIDs().contains(Extension.basicConstraints.getId()));
+        assertTrue(iacaCert.getCriticalExtensionOIDs().contains(Extension.basicConstraints.getId()));
+        // Table B.3: the DS issuer is the same exact binary value as the IACA subject.
+        assertArrayEquals(iacaCert.getSubjectX500Principal().getEncoded(), dsCert.getIssuerX500Principal().getEncoded());
         assertTrue(MdocCertificateFactory.hasIsoIacaProfile(iacaCert));
         assertTrue(MdocCertificateFactory.hasIsoDsProfile(dsCert));
 
@@ -518,6 +529,124 @@ public class MdocPkiServiceTest {
         } catch (CertifyException e) {
             assertEquals(ErrorConstants.MDOC_IACA_NOT_CONFIGURED, e.getErrorCode());
         }
+    }
+
+    @Test
+    public void profileOptions_Unconfigured_DefaultToCertifyCrlEndpointAndIssuerUrl() {
+        ReflectionTestUtils.setField(mdocPkiService, "issuerAlternativeNameEmail", "");
+        ReflectionTestUtils.setField(mdocPkiService, "issuerAlternativeNameUri", "");
+        ReflectionTestUtils.setField(mdocPkiService, "crlDistributionPointUri", "");
+        ReflectionTestUtils.setField(mdocPkiService, "domainUrl", "https://certify.example.com/");
+
+        MdocCertificateFactory.ProfileOptions options = mdocPkiService.profileOptions("acme");
+
+        assertEquals("https://certify.example.com/issuers/acme/mdoc/crl", options.crlDistributionPointUri());
+        assertEquals("https://certify.example.com", options.issuerAltNameUri());
+    }
+
+    @Test
+    public void profileOptions_ConfiguredCrlUri_ReplacesIssuerIdPlaceholder() {
+        ReflectionTestUtils.setField(mdocPkiService, "crlDistributionPointUri", "https://pki.example.com/{issuerId}.crl");
+
+        assertEquals("https://pki.example.com/acme.crl",
+                mdocPkiService.profileOptions("acme").crlDistributionPointUri());
+    }
+
+    @Test
+    public void ensureIacaDsTrustChain_DsWithoutConfiguredCrlDp_IsReissued() throws Exception {
+        Issuer issuer = issuerWithRefs();
+        X509Certificate iaca = buildTempIaca();
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        // Minted before a CRL distribution point was configured.
+        X509Certificate oldDs = MdocCertificateFactory.buildDsCertificate(
+                iacaKeyPair.getPrivate(), iacaKeyPair.getPublic(), dsKeyPair.getPublic(),
+                MdocCertificateFactory.toX500Name(iaca), "DS-acme", "MOSIP", "CERTIFY", "IN", "KA", "BLR",
+                now, now.plusDays(400), BouncyCastleProvider.PROVIDER_NAME);
+        assertNull(oldDs.getExtensionValue(Extension.cRLDistributionPoints.getId()));
+        stubCertificate("CERTIFY_IACA_ACME", iaca);
+        stubCertificate("CERTIFY_DS_ACME", oldDs);
+        stubSignatureMaterial("CERTIFY_IACA_ACME", iacaKeyPair);
+        stubSignatureMaterial("CERTIFY_DS_ACME", dsKeyPair);
+        uploadsArePersisted();
+
+        mdocPkiService.ensureIacaDsTrustChain(issuer);
+
+        ArgumentCaptor<UploadCertificateRequestDto> uploadCaptor =
+                ArgumentCaptor.forClass(UploadCertificateRequestDto.class);
+        verify(keymanagerService, times(1)).uploadCertificate(uploadCaptor.capture());
+        assertEquals("CERTIFY_DS_ACME", uploadCaptor.getValue().getApplicationId());
+        X509Certificate reissued = parsePem(uploadCaptor.getValue().getCertificateData());
+        assertNotNull(reissued.getExtensionValue(Extension.cRLDistributionPoints.getId()));
+        assertTrue(MdocCertificateFactory.matchesDsProfileOptions(reissued, mdocPkiService.profileOptions("acme")));
+    }
+
+    @Test
+    public void exportCrl_IssuesEmptyIsoProfileCrlSignedByIaca() throws Exception {
+        Issuer issuer = issuerWithRefs();
+        issuer.setMdocDsAppId(null);
+        X509Certificate iaca = buildTempIaca();
+        stubCertificate("CERTIFY_IACA_ACME", iaca);
+        stubSignatureMaterial("CERTIFY_IACA_ACME", iacaKeyPair);
+
+        byte[] der = mdocPkiService.exportCrl(issuer);
+
+        X509CRL crl = (X509CRL) CertificateFactory.getInstance("X.509")
+                .generateCRL(new java.io.ByteArrayInputStream(der));
+        crl.verify(iacaKeyPair.getPublic());
+        assertEquals(2, crl.getVersion());
+        assertArrayEquals(iaca.getSubjectX500Principal().getEncoded(), crl.getIssuerX500Principal().getEncoded());
+        assertEquals("1.2.840.10045.4.3.2", crl.getSigAlgOID());
+        assertNull(crl.getRevokedCertificates());
+        assertTrue(crl.getCriticalExtensionOIDs() == null || crl.getCriticalExtensionOIDs().isEmpty());
+        assertEquals(java.util.Set.of(Extension.authorityKeyIdentifier.getId(), Extension.cRLNumber.getId()),
+                crl.getNonCriticalExtensionOIDs());
+        byte[] aki = AuthorityKeyIdentifier.getInstance(ASN1OctetString.getInstance(
+                crl.getExtensionValue(Extension.authorityKeyIdentifier.getId())).getOctets()).getKeyIdentifier();
+        byte[] ski = SubjectKeyIdentifier.getInstance(ASN1OctetString.getInstance(
+                iaca.getExtensionValue(Extension.subjectKeyIdentifier.getId())).getOctets()).getKeyIdentifier();
+        assertArrayEquals(ski, aki);
+        long days = ChronoUnit.DAYS.between(crl.getThisUpdate().toInstant(), crl.getNextUpdate().toInstant());
+        assertTrue(days >= 1 && days <= 90);
+    }
+
+    @Test
+    public void exportCrl_MissingRefs_Throws() {
+        Issuer issuer = new Issuer();
+        issuer.setIssuerId("acme");
+        try {
+            mdocPkiService.exportCrl(issuer);
+            fail("expected CertifyException");
+        } catch (CertifyException e) {
+            assertEquals(ErrorConstants.MDOC_IACA_NOT_CONFIGURED, e.getErrorCode());
+        }
+    }
+
+    private Issuer issuerWithRefs() {
+        Issuer issuer = new Issuer();
+        issuer.setIssuerId("acme");
+        issuer.setMdocIacaAppId("CERTIFY_IACA_ACME");
+        issuer.setMdocIacaRefId(Constants.EC_SECP256R1_SIGN);
+        issuer.setMdocDsAppId("CERTIFY_DS_ACME");
+        issuer.setMdocDsRefId(Constants.EC_SECP256R1_SIGN);
+        return issuer;
+    }
+
+    private void stubCertificate(String appId, X509Certificate certificate) throws Exception {
+        KeyPairGenerateResponseDto response = new KeyPairGenerateResponseDto();
+        response.setCertificate(MdocCertificateFactory.toPem(certificate));
+        when(keymanagerService.getCertificate(eq(appId), eq(Optional.of(Constants.EC_SECP256R1_SIGN))))
+                .thenReturn(response);
+    }
+
+    private void uploadsArePersisted() {
+        org.mockito.Mockito.doAnswer(invocation -> {
+            UploadCertificateRequestDto req = invocation.getArgument(0);
+            KeyPairGenerateResponseDto updated = new KeyPairGenerateResponseDto();
+            updated.setCertificate(req.getCertificateData());
+            when(keymanagerService.getCertificate(eq(req.getApplicationId()),
+                    eq(Optional.of(req.getReferenceId())))).thenReturn(updated);
+            return null;
+        }).when(keymanagerService).uploadCertificate(any(UploadCertificateRequestDto.class));
     }
 
     private X509Certificate buildTempIaca() throws Exception {

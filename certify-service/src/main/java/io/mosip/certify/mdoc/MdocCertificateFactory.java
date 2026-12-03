@@ -6,6 +6,7 @@
 package io.mosip.certify.mdoc;
 
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameBuilder;
 import org.bouncycastle.asn1.x500.style.BCStyle;
@@ -21,7 +22,10 @@ import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.asn1.x509.KeyUsage;
+import org.bouncycastle.asn1.x509.CRLNumber;
 import org.bouncycastle.cert.X509CertificateHolder;
+import org.bouncycastle.cert.X509v2CRLBuilder;
+import org.bouncycastle.cert.jcajce.JcaX509v2CRLBuilder;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
@@ -38,6 +42,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
@@ -108,6 +113,7 @@ final class MdocCertificateFactory {
                 subject,
                 keyUsage,
                 new BasicConstraints(0),
+                true,
                 null,
                 notBefore,
                 notAfter,
@@ -158,6 +164,8 @@ final class MdocCertificateFactory {
                 subject,
                 keyUsage,
                 new BasicConstraints(false),
+                // Table B.3 allows only keyUsage and extendedKeyUsage to be critical on a DS certificate.
+                false,
                 new ExtendedKeyUsage(MDOC_DOCUMENT_SIGNER_EKU),
                 notBefore,
                 notAfter,
@@ -170,8 +178,12 @@ final class MdocCertificateFactory {
         return "-----BEGIN CERTIFICATE-----\n" + encoded + "\n-----END CERTIFICATE-----";
     }
 
+    /**
+     * The certificate subject as encoded. Table B.3 requires the DS issuer (and B.2 the CRL issuer) to be
+     * the same exact binary value as the IACA subject, so the name is not re-parsed from its string form.
+     */
     static X500Name toX500Name(X509Certificate certificate) {
-        return new X500Name(RFC4519Style.INSTANCE, certificate.getSubjectX500Principal().getName());
+        return X500Name.getInstance(certificate.getSubjectX500Principal().getEncoded());
     }
 
     /**
@@ -212,6 +224,96 @@ final class MdocCertificateFactory {
                 && dsCert.getExtensionValue(Extension.subjectKeyIdentifier.getId()) != null;
     }
 
+    /**
+     * True when a DS certificate already carries what the current profile options ask for and marks
+     * only keyUsage / extendedKeyUsage critical (ISO/IEC 18013-5 Table B.3). Certificates minted
+     * before a CRL distribution point or issuer alternative name was configured fail this and get reissued.
+     */
+    static boolean matchesDsProfileOptions(X509Certificate dsCert, ProfileOptions profileOptions) {
+        if (dsCert == null) {
+            return false;
+        }
+        Set<String> critical = dsCert.getCriticalExtensionOIDs();
+        if (critical != null && critical.contains(Extension.basicConstraints.getId())) {
+            return false;
+        }
+        if (profileOptions == null) {
+            return true;
+        }
+        if (isNotBlank(profileOptions.crlDistributionPointUri())
+                && !crlDistributionPointUris(dsCert).contains(profileOptions.crlDistributionPointUri().trim())) {
+            return false;
+        }
+        boolean wantsIan = isNotBlank(profileOptions.issuerAltNameEmail()) || isNotBlank(profileOptions.issuerAltNameUri());
+        return !wantsIan || dsCert.getExtensionValue(Extension.issuerAlternativeName.getId()) != null;
+    }
+
+    /**
+     * Builds the IACA's CRL in the ISO/IEC 18013-5 Table B.10 profile: v2, issuer equal to the IACA
+     * subject, ECDSA with SHA-256, nextUpdate set, and exactly two non-critical extensions (authority
+     * key identifier with the IACA's key identifier, and the CRL number). {@code revokedSerials} may
+     * be empty, in which case no revokedCertificates list is written.
+     *
+     * @return the DER encoded CRL
+     */
+    static byte[] buildCrl(
+            PrivateKey iacaPrivateKey,
+            X509Certificate iacaCert,
+            Date thisUpdate,
+            Date nextUpdate,
+            BigInteger crlNumber,
+            Collection<BigInteger> revokedSerials,
+            String providerName) throws Exception {
+        X509v2CRLBuilder crlBuilder = new JcaX509v2CRLBuilder(iacaCert.getSubjectX500Principal(), thisUpdate);
+        crlBuilder.setNextUpdate(nextUpdate);
+        if (revokedSerials != null) {
+            for (BigInteger serial : revokedSerials) {
+                crlBuilder.addCRLEntry(serial, thisUpdate, null);
+            }
+        }
+        byte[] iacaSki = iacaCert.getExtensionValue(Extension.subjectKeyIdentifier.getId());
+        AuthorityKeyIdentifier aki = iacaSki != null
+                ? new AuthorityKeyIdentifier(ASN1OctetString.getInstance(
+                        ASN1OctetString.getInstance(iacaSki).getOctets()).getOctets())
+                : new JcaX509ExtensionUtils().createAuthorityKeyIdentifier(iacaCert.getPublicKey());
+        crlBuilder.addExtension(Extension.authorityKeyIdentifier, false, aki);
+        crlBuilder.addExtension(Extension.cRLNumber, false, new CRLNumber(crlNumber));
+        JcaContentSignerBuilder signerBuilder = new JcaContentSignerBuilder(SIGN_ALGORITHM);
+        if (providerName != null && !providerName.isBlank()) {
+            signerBuilder.setProvider(providerName);
+        }
+        return crlBuilder.build(signerBuilder.build(iacaPrivateKey)).getEncoded();
+    }
+
+    private static List<String> crlDistributionPointUris(X509Certificate cert) {
+        List<String> uris = new ArrayList<>();
+        byte[] value = cert.getExtensionValue(Extension.cRLDistributionPoints.getId());
+        if (value == null) {
+            return uris;
+        }
+        try {
+            CRLDistPoint crlDistPoint = CRLDistPoint.getInstance(JcaX509ExtensionUtils.parseExtensionValue(value));
+            for (DistributionPoint point : crlDistPoint.getDistributionPoints()) {
+                DistributionPointName name = point.getDistributionPoint();
+                if (name == null || name.getType() != DistributionPointName.FULL_NAME) {
+                    continue;
+                }
+                for (GeneralName generalName : GeneralNames.getInstance(name.getName()).getNames()) {
+                    if (generalName.getTagNo() == GeneralName.uniformResourceIdentifier) {
+                        uris.add(generalName.getName().toString());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            return List.of();
+        }
+        return uris;
+    }
+
+    private static boolean isNotBlank(String value) {
+        return value != null && !value.isBlank();
+    }
+
     private static X509Certificate buildCertificate(
             PrivateKey signPrivateKey,
             PublicKey publicKey,
@@ -220,6 +322,7 @@ final class MdocCertificateFactory {
             X500Name subject,
             KeyUsage keyUsage,
             BasicConstraints basicConstraints,
+            boolean basicConstraintsCritical,
             ExtendedKeyUsage extendedKeyUsage,
             LocalDateTime notBefore,
             LocalDateTime notAfter,
@@ -239,7 +342,7 @@ final class MdocCertificateFactory {
                 subject,
                 publicKey);
         JcaX509ExtensionUtils extUtils = new JcaX509ExtensionUtils();
-        certBuilder.addExtension(Extension.basicConstraints, true, basicConstraints);
+        certBuilder.addExtension(Extension.basicConstraints, basicConstraintsCritical, basicConstraints);
         certBuilder.addExtension(Extension.subjectKeyIdentifier, false, extUtils.createSubjectKeyIdentifier(publicKey));
         AuthorityKeyIdentifier authorityKeyIdentifier = extUtils.createAuthorityKeyIdentifier(issuerPublicKey);
         certBuilder.addExtension(Extension.authorityKeyIdentifier, false, authorityKeyIdentifier);
