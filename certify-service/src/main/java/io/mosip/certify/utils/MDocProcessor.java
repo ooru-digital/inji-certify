@@ -88,10 +88,7 @@ public class MDocProcessor {
                     (String) validity.get(VCDM2Constants.VALID_FROM),
                     "Missing validFrom"
             );
-            String signedValue = Objects.requireNonNull(
-                    (String) validity.get(Constants.SIGNED),
-                    "Missing signed"
-            );
+            String signedValue = (String) validity.get(Constants.SIGNED);
             String validUntilValue = Objects.requireNonNull(
                     (String) validity.get(VCDM2Constants.VALID_UNTIL),
                     "Missing validUntil"
@@ -103,7 +100,7 @@ public class MDocProcessor {
             if ("${_validFrom}".equals(validFromValue)) {
                 validity.put(VCDM2Constants.VALID_FROM, createCBORTaggedDateTime(formattedCurrentTime));
             }
-            if ("${_signed}".equals(signedValue)) {
+            if (signedValue == null || signedValue.isBlank() || "${_signed}".equals(signedValue)) {
                 validity.put(Constants.SIGNED, createCBORTaggedDateTime(formattedCurrentTime));
             }
             if ("${_validUntil}".equals(validUntilValue)) {

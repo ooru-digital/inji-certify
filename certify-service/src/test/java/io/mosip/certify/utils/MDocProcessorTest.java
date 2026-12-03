@@ -296,6 +296,29 @@ public class MDocProcessorTest {
     }
 
     @Test
+    public void should_defaultSignedToCurrentTime_when_signedMissing() {
+        String templatedJSON = "{"
+                + "\"docType\": \"org.iso.18013.5.1.mDL\","
+                + "\"holderId\": \"${_holderId}\","
+                + "\"validityInfo\": {"
+                + "\"validFrom\": \"${_validFrom}\","
+                + "\"validUntil\": \"${_validUntil}\""
+                + "},"
+                + "\"nameSpaces\": {}"
+                + "}";
+
+        Map<String, Object> templateParams = new HashMap<>();
+        templateParams.put("didUrl", "https://issuer.example.com/did");
+        templateParams.put("_holderId", "did:jwk:test123");
+
+        Map<String, Object> result = mDocProcessor.processTemplatedJson(templatedJSON, templateParams);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> validity = (Map<String, Object>) result.get("validityInfo");
+        assertNotNull("validityInfo should not be null", validity);
+        assertNotNull("signed should default when missing", validity.get("signed"));
+    }
+
+    @Test
     public void should_throwException_when_docTypeMissing() {
         String templatedJSON = "{"
                 + getValidityInfoTemplate() + ","
@@ -1377,18 +1400,6 @@ public class MDocProcessorTest {
                                 + "}"
                                 + "}",
                         "Missing validFrom"
-                ),
-                Arguments.of(
-                        "Missing signed field",
-                        "{"
-                                + "\"docType\": \"org.iso.18013.5.1.mDL\","
-                                + "\"holderId\": \"${_holderId}\","
-                                + "\"validityInfo\": {"
-                                + "\"validFrom\": \"${_validFrom}\","
-                                + "\"validUntil\": \"${_validUntil}\""
-                                + "}"
-                                + "}",
-                        "Missing signed"
                 ),
                 Arguments.of(
                         "Missing validUntil field",
