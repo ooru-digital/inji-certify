@@ -4,12 +4,25 @@
 - [How to decide b/w VCIssuance & DataProviderPlugin while writing your own](./technical_docs/VCIssuance_Vs_DataProvider.md)
 - [Adding credential configuration to Inji Certify](./technical_docs/Credential_Issuer_Configuration.md)
 - [SD-JWT VC Support](./technical_docs/SD_JWT_Support.md)
+- [W3C VC API Support](./W3C-VC-API-Support.md)
+- [VC API mDoc Support](./VC-API-mDoc-Support.md)
+- [VC API SD-JWT Support](./VC-API-SD-JWT-Support.md)
 - [Data Integrity Proof Support](./technical_docs/Data_Integrity_Proof_Support.md)
 - [VC Revocation Support](./technical_docs/VC_Revocation_Support.md)
 - [Presentation During Issuance](./technical_docs/Presentation_During_Issuance.md)
 - [DCQL Support](./technical_docs/DCQL_Support.md)
 - [Inji Verify as a Library](./technical_docs/Inji_Verify_As_A_Library.md)
 - [DPoP Support (RFC 9449)](./technical_docs/DPoP_Support.md)
+
+## Multi-Issuer Support
+
+- [Multi-Issuer Overview](./multi-issuer/README.md)
+- [Current Architecture (Single Issuer)](./multi-issuer/Current-Architecture.md)
+- [Issuer Flow (OID4VCI)](./multi-issuer/Issuer-Flow.md)
+- [Gap Analysis](./multi-issuer/Gap-Analysis.md)
+- [Implementation Plan](./multi-issuer/Multi-issuer-impl-plan.md)
+- [Proof `aud` issuer resolution](./multi-issuer/Proof-Aud-Issuer-Resolution.md)
+
 
 # Integrator READMEs
 

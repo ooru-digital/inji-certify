@@ -42,6 +42,8 @@ public class StatusListCredentialServiceTest {
     @Mock
     private DatabaseStatusListIndexProvider indexProvider;
     @Mock
+    private io.mosip.certify.repository.IssuerRepository issuerRepository;
+    @Mock
     private EntityManager entityManager;
     @Mock
     private Credential credential;
@@ -51,9 +53,11 @@ public class StatusListCredentialServiceTest {
         ReflectionTestUtils.setField(service, "statusListCredentialRepository", statusListCredentialRepository);
         ReflectionTestUtils.setField(service, "credentialFactory", credentialFactory);
         ReflectionTestUtils.setField(service, "indexProvider", indexProvider);
+        ReflectionTestUtils.setField(service, "issuerRepository", issuerRepository);
         ReflectionTestUtils.setField(service, "entityManager", entityManager);
         ReflectionTestUtils.setField(service, "didUrl", "did:example:issuer");
         ReflectionTestUtils.setField(service, "domainUrl", "https://example.com");
+        ReflectionTestUtils.setField(service, "servletPath", "/v1/certify");
         ReflectionTestUtils.setField(service, "statusListSizeInKB", 2L);
         ReflectionTestUtils.setField(service, "signatureCryptoSuite", "Ed25519Signature2020");
         ReflectionTestUtils.setField(service, "signatureAlgo", "EdDSA");
@@ -61,6 +65,26 @@ public class StatusListCredentialServiceTest {
         Map<String, List<List<String>>> keyAliasMapper = new HashMap<>();
         keyAliasMapper.put("EdDSA", Arrays.asList(Arrays.asList("appId")));
         ReflectionTestUtils.setField(service, "keyAliasMapper", keyAliasMapper);
+    }
+
+    @Test
+    public void buildStatusListCredentialUrl_appendsServletPath() {
+        assertEquals("https://example.com/v1/certify/credentials/status-list/abc",
+                service.buildStatusListCredentialUrl("abc"));
+    }
+
+    @Test
+    public void buildStatusListCredentialUrl_doesNotDoubleServletPath() {
+        ReflectionTestUtils.setField(service, "domainUrl", "https://example.com/v1/certify");
+        assertEquals("https://example.com/v1/certify/credentials/status-list/abc",
+                service.buildStatusListCredentialUrl("abc"));
+    }
+
+    @Test
+    public void buildStatusListCredentialUrl_shape1GatewayPrefix() {
+        ReflectionTestUtils.setField(service, "domainUrl", "https://host/certify");
+        assertEquals("https://host/certify/v1/certify/credentials/status-list/abc",
+                service.buildStatusListCredentialUrl("abc"));
     }
 
     @Test
@@ -171,14 +195,14 @@ public class StatusListCredentialServiceTest {
     public void findOrCreateStatusList_FindsExisting() {
         StatusListCredential slc = new StatusListCredential();
         slc.setId("id6");
-        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.of(slc));
+        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusAndIssuerIdIsNullOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.of(slc));
         StatusListCredential result = service.findOrCreateStatusList("revocation");
         assertEquals("id6", result.getId());
     }
 
     @Test
     public void findOrCreateStatusList_CreatesNew() {
-        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.empty());
+        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusAndIssuerIdIsNullOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.empty());
         W3CJsonLD w3CJsonLD = mock(W3CJsonLD.class);
         when(credentialFactory.getCredential(VCFormats.LDP_VC)).thenReturn(Optional.of(w3CJsonLD));
         VCResult mockVcResultLdp = new VCResult<JsonLDObject>();
@@ -263,7 +287,7 @@ public class StatusListCredentialServiceTest {
         StatusListCredential slc = new StatusListCredential();
         slc.setId("slid");
         slc.setStatusPurpose("revocation");
-        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.of(slc));
+        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusAndIssuerIdIsNullOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.of(slc));
         when(indexProvider.acquireIndex(anyString(), anyMap())).thenReturn(Optional.of(1L));
         JSONObject json = new JSONObject();
         service.addCredentialStatus(json, "revocation");
@@ -275,7 +299,7 @@ public class StatusListCredentialServiceTest {
         StatusListCredential slc = new StatusListCredential();
         slc.setId("slid");
         slc.setStatusPurpose("revocation");
-        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.of(slc));
+        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusAndIssuerIdIsNullOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.of(slc));
         when(indexProvider.acquireIndex(anyString(), anyMap())).thenReturn(Optional.of(-1L)).thenReturn(Optional.of(2L));
         W3CJsonLD w3CJsonLD = mock(W3CJsonLD.class);
         when(credentialFactory.getCredential(VCFormats.LDP_VC)).thenReturn(Optional.of(w3CJsonLD));
@@ -311,7 +335,7 @@ public class StatusListCredentialServiceTest {
         StatusListCredential slc = new StatusListCredential();
         slc.setId("slid");
         slc.setStatusPurpose("revocation");
-        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.of(slc));
+        when(statusListCredentialRepository.findFirstByStatusPurposeAndCredentialStatusAndIssuerIdIsNullOrderByCreatedDtimesDesc(anyString(), any())).thenReturn(Optional.of(slc));
         when(indexProvider.acquireIndex(anyString(), anyMap())).thenReturn(Optional.of(-1L)).thenReturn(Optional.of(-1L));
         W3CJsonLD w3CJsonLD = mock(W3CJsonLD.class);
         when(credentialFactory.getCredential(VCFormats.LDP_VC)).thenReturn(Optional.of(w3CJsonLD));

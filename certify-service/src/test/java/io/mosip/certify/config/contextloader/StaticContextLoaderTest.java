@@ -173,6 +173,36 @@ class StaticContextLoaderTest {
     }
 
     @Test
+    void librarySeed_servesEd25519SuiteWithoutRemoteFetch() throws Exception {
+        // 4527 parity: DataIntegrity/LDSecurity contexts are seeded at construction.
+        JsonLdContextLoaderProperties props = baseProps();
+        props.getRemote().setEnabled(false);
+        ResourceLoader rl = mock(ResourceLoader.class);
+        StaticContextLoader loader = new StaticContextLoader(props, rl);
+
+        URI ed25519_2020 = URI.create("https://w3id.org/security/suites/ed25519-2020/v1");
+        Document doc = loader.loadDocument(ed25519_2020, new DocumentLoaderOptions());
+        assertNotNull(doc);
+        assertTrue(doc instanceof JsonDocument);
+        assertEquals(ed25519_2020, ((JsonDocument) doc).getDocumentUrl());
+        verify(rl, never()).getResource(anyString());
+    }
+
+    @Test
+    void configuredContext_setsDocumentUrl() throws Exception {
+        JsonLdContextLoaderProperties props = baseProps();
+        String iri = "https://example.org/with-url";
+        props.getContexts().put(iri, ctx("classpath:/with-url.json", false, true));
+
+        ResourceLoader rl = mock(ResourceLoader.class);
+        when(rl.getResource("classpath:/with-url.json")).thenReturn(existingJson("{\"@context\":{}}"));
+
+        StaticContextLoader loader = new StaticContextLoader(props, rl);
+        Document doc = loader.loadDocument(URI.create(iri), new DocumentLoaderOptions());
+        assertEquals(URI.create(iri), ((JsonDocument) doc).getDocumentUrl());
+    }
+
+    @Test
     void configuredContext_cacheHit_returnsFromCache() throws Exception {
         JsonLdContextLoaderProperties props = baseProps();
 
