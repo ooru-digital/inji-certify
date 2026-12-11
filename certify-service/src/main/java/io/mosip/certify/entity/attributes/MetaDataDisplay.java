@@ -1,6 +1,7 @@
 package io.mosip.certify.entity.attributes;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -8,6 +9,9 @@ import lombok.NoArgsConstructor;
 
 import java.io.Serializable;
 
+// OpenID4VCI 1.0 (12.2.4) display entries carry only the members that are set: a null such as
+// "background_image": null fails the issuer metadata schema (object expected).
+@JsonInclude(JsonInclude.Include.NON_NULL)
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -25,6 +29,7 @@ public class MetaDataDisplay implements Serializable {
     @JsonProperty("background_image")
     private BackgroundImage backgroundImage;
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @Data
     @NoArgsConstructor
     @AllArgsConstructor
@@ -38,6 +43,7 @@ public class MetaDataDisplay implements Serializable {
         private String altText;
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @Data
     @AllArgsConstructor
     @NoArgsConstructor
