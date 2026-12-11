@@ -1,9 +1,13 @@
 package io.mosip.certify.core.dto;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
+// The issuer metadata is serialized from this DTO. OpenID4VCI 1.0 (12.2.3) display entries carry only
+// the members that are set: "background_image": null fails the metadata schema (object expected).
+@JsonInclude(JsonInclude.Include.NON_NULL)
 @Data
 public class MetaDataDisplayDTO {
     private Logo logo;
@@ -19,6 +23,7 @@ public class MetaDataDisplayDTO {
     @JsonProperty("background_image")
     private BackgroundImage backgroundImage;
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @Data
     public static class Logo {
         // OpenID4VCI 1.0 names this field "uri". Configurations stored before that rename carry "url";
@@ -30,6 +35,7 @@ public class MetaDataDisplayDTO {
         private String altText;
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @Data
     public static class BackgroundImage {
         private String uri;
