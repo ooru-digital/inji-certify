@@ -28,6 +28,19 @@ public class PreAuthorizedCodeController {
         return preAuthorizedResponse;
     }
 
+    /**
+     * Pre-authorized offer for a configuration of one issuer; the offer names that issuer's Credential
+     * Issuer Identifier (e.g. https://host/{issuerId}).
+     */
+    @PostMapping(value = "/{issuerId}/pre-authorized-data", produces = "application/json")
+    public PreAuthorizedResponse generatePreAuthorizedCodeForIssuer(@PathVariable("issuerId") String issuerId,
+                                                                    @Valid @RequestBody PreAuthorizedRequest request) {
+        String credentialOfferUri = preAuthorizedCodeService.generatePreAuthorizedCode(request, issuerId);
+        PreAuthorizedResponse preAuthorizedResponse = new PreAuthorizedResponse();
+        preAuthorizedResponse.setCredentialOfferUri(credentialOfferUri);
+        return preAuthorizedResponse;
+    }
+
     @GetMapping(value = "/credential-offer-data/{offer_id:.+}", produces = "application/json")
     public CredentialOfferResponse getCredentialOffer(@PathVariable("offer_id") String offerId) {
         return preAuthorizedCodeService.getCredentialOffer(offerId);

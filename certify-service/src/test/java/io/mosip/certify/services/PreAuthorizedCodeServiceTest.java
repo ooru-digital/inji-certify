@@ -8,6 +8,7 @@ import io.mosip.certify.core.exception.CertifyException;
 import io.mosip.certify.core.exception.InvalidRequestException;
 import io.mosip.certify.core.spi.CredentialConfigurationService;
 import io.mosip.certify.entity.CredentialConfig;
+import io.mosip.certify.entity.Issuer;
 import io.mosip.certify.repository.CredentialConfigRepository;
 import io.mosip.certify.utils.AccessTokenJwtUtil;
 import jakarta.validation.Validator;
@@ -15,6 +16,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -46,6 +48,9 @@ public class PreAuthorizedCodeServiceTest {
     @Mock
     private Validator validator;
 
+    @Mock
+    private IssuerResolver issuerResolver;
+
     private PreAuthorizedRequest request;
     private Map<String, Object> issuerMetadata;
     private Map<String, Object> supportedConfigs;
@@ -62,7 +67,8 @@ public class PreAuthorizedCodeServiceTest {
                 objectMapper,
                 credentialConfigurationService,
                 credentialConfigRepository,
-                validator
+                validator,
+                issuerResolver
         );
         ReflectionTestUtils.setField(preAuthorizedCodeService, "issuerIdentifier", "https://issuer.com");
         ReflectionTestUtils.setField(preAuthorizedCodeService, "defaultExpirySeconds", 600);
@@ -516,5 +522,49 @@ public class PreAuthorizedCodeServiceTest {
                 () -> preAuthorizedCodeService.exchangePreAuthorizedCode(tokenRequest));
 
         Assert.assertEquals("tx_code_mismatch", exception.getErrorCode());
+    }
+
+    @Test
+    public void generatePreAuthorizedCode_ForIssuer_OfferNamesThatIssuer() {
+        Issuer issuer = new Issuer();
+        issuer.setIssuerId("TESTI-N198K");
+        issuer.setCredentialIssuerUrl("https://issuer.com/TESTI-N198K");
+        when(issuerResolver.resolve("TESTI-N198K")).thenReturn(issuer);
+        when(credentialConfigurationService.fetchCredentialIssuerMetadata("TESTI-N198K")).thenReturn(metadataDTO);
+
+        String result = preAuthorizedCodeService.generatePreAuthorizedCode(request, "TESTI-N198K");
+
+        Assert.assertTrue(result.startsWith("openid-credential-offer://?credential_offer_uri="));
+        ArgumentCaptor<CredentialOfferResponse> offer = ArgumentCaptor.forClass(CredentialOfferResponse.class);
+        verify(vciCacheService).setCredentialOffer(anyString(), offer.capture());
+        Assert.assertEquals("https://issuer.com/TESTI-N198K", offer.getValue().getCredentialIssuer());
+        Assert.assertEquals(List.of(CONFIG_ID), offer.getValue().getCredentialConfigurationIds());
+        verify(credentialConfigurationService).fetchCredentialIssuerMetadata("TESTI-N198K");
+    }
+
+    @Test
+    public void generatePreAuthorizedCode_ForIssuer_RejectsConfigOfAnotherIssuer() {
+        Issuer issuer = new Issuer();
+        issuer.setIssuerId("OTHER-ISSUER");
+        issuer.setCredentialIssuerUrl("https://issuer.com/OTHER-ISSUER");
+        when(issuerResolver.resolve("OTHER-ISSUER")).thenReturn(issuer);
+        CredentialIssuerMetadataDTO otherMetadata = mock(CredentialIssuerMetadataDTO.class);
+        when(otherMetadata.getCredentialConfigurationSupportedDTO()).thenReturn(new LinkedHashMap<>());
+        when(credentialConfigurationService.fetchCredentialIssuerMetadata("OTHER-ISSUER")).thenReturn(otherMetadata);
+
+        InvalidRequestException e = assertThrows(InvalidRequestException.class,
+                () -> preAuthorizedCodeService.generatePreAuthorizedCode(request, "OTHER-ISSUER"));
+        Assert.assertEquals(ErrorConstants.INVALID_CREDENTIAL_CONFIGURATION_ID, e.getErrorCode());
+        verify(vciCacheService, never()).setCredentialOffer(anyString(), any());
+    }
+
+    @Test
+    public void generatePreAuthorizedCode_Default_OfferNamesDefaultIssuer() {
+        preAuthorizedCodeService.generatePreAuthorizedCode(request);
+
+        ArgumentCaptor<CredentialOfferResponse> offer = ArgumentCaptor.forClass(CredentialOfferResponse.class);
+        verify(vciCacheService).setCredentialOffer(anyString(), offer.capture());
+        Assert.assertEquals("https://issuer.com", offer.getValue().getCredentialIssuer());
+        verifyNoInteractions(issuerResolver);
     }
 }
