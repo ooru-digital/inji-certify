@@ -149,6 +149,38 @@ public class DpopProofValidator {
     private Map<String, Integer> cacheExpireInSeconds;
 
     /**
+     * Validates a DPoP proof sent to the token endpoint (RFC 9449 §4.3, §5) and returns the
+     * RFC 7638 thumbprint of its key, for the {@code cnf.jkt} claim of the token issued in
+     * reply. Every rule of {@link #validate} applies except the two that need an access
+     * token: no {@code ath} is expected, and there is no {@code cnf} to match yet.
+     *
+     * @param dpopToken the proof JWT, verbatim from the {@code DPoP} request header
+     * @param request   the token request, for {@code htm} / {@code htu}
+     * @return the thumbprint of the proof key, to bind the new access token to
+     * @throws InvalidDpopHeaderException on any failure
+     */
+    public String validateTokenRequestProof(String dpopToken, HttpServletRequest request) {
+        SignedJWT jwt = parseDpopToken(dpopToken);
+        JWK jwk = validateDpopHeader(jwt);
+        verifySignature(jwt, jwk);
+        JWTClaimsSet claims = getClaims(jwt);
+        verifyHtmHtuClaims(claims, request);
+        verifyFreshness(claims);
+
+        String jkt = computeThumbprint(jwk);
+        String jti = claims.getJWTID();
+        if (jti == null || jti.isBlank()) {
+            throw new InvalidDpopHeaderException("DPoP proof is missing the jti claim");
+        }
+        if (checkAndMarkJti(jkt, jti)) {
+            log.error("Replay detected for jti: {}", jti);
+            throw new InvalidDpopHeaderException("DPoP proof has already been used");
+        }
+        log.debug("DPoP token request proof accepted for jkt={}", jkt);
+        return jkt;
+    }
+
+    /**
      * @param dpopToken         the proof JWT, verbatim from the {@code DPoP} request header
      * @param accessToken       the token from the Authorization header, verbatim
      * @param accessTokenClaims decoded claims of that token, for the {@code cnf.jkt} binding

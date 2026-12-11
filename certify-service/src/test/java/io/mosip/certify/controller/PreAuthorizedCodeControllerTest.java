@@ -73,6 +73,24 @@ public class PreAuthorizedCodeControllerTest {
     }
 
     @Test
+    public void generatePreAuthorizedCode_ForIssuer_Success() throws Exception {
+        PreAuthorizedRequest request = new PreAuthorizedRequest();
+        request.setCredentialConfigurationId("556A8KBV");
+        request.setClaims(new HashMap<>(Map.of("given_name", "John")));
+
+        String expectedUri = "openid-credential-offer://?credential_offer_uri=issuer-test";
+        Mockito.when(preAuthorizedCodeService.generatePreAuthorizedCode(Mockito.any(PreAuthorizedRequest.class),
+                        Mockito.eq("TESTI-N198K")))
+                .thenReturn(expectedUri);
+
+        mockMvc.perform(post("/TESTI-N198K/pre-authorized-data")
+                .content(objectMapper.writeValueAsBytes(request))
+                .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.credential_offer_uri").value(expectedUri));
+    }
+
+    @Test
     public void generatePreAuthorizedCode_Failure_If_MissingConfigId() throws Exception {
         PreAuthorizedRequest request = new PreAuthorizedRequest();
         Map<String, Object> claims = new HashMap<>();

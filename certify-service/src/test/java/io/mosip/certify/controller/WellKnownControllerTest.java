@@ -87,6 +87,19 @@ class WellKnownControllerTest {
     }
 
     @Test
+    void getCredentialIssuerMetadata_signedRequested_returnsUnsignedJson() throws Exception {
+        CredentialIssuerMetadataDTO metadata = new CredentialIssuerMetadataDTO();
+        metadata.setCredentialIssuer("https://issuer.example");
+        when(credentialConfigurationService.fetchWellKnownMetadata(isNull())).thenReturn(metadata);
+        // OpenID4VCI 1.0 section 12.2.2: a wallet may ask for signed metadata. Certify does not sign
+        // it, so the answer must be the JSON form with its content type, never an empty 200.
+        mockMvc.perform(get("/.well-known/openid-credential-issuer").header("Accept", "application/jwt"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("application/json"))
+                .andExpect(jsonPath("$.credential_issuer").value("https://issuer.example"));
+    }
+
+    @Test
     void getDIDDocument_success() throws Exception {
         Map<String, Object> mockDidDoc = Collections.singletonMap("id", "did:example:123");
         when(vcIssuanceService.getDIDDocument(isNull())).thenReturn(mockDidDoc);

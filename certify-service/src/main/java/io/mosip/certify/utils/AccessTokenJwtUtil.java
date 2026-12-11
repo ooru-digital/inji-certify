@@ -1,6 +1,7 @@
 package io.mosip.certify.utils;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.mosip.certify.core.constants.Constants;
 import io.mosip.certify.core.constants.ErrorConstants;
 import io.mosip.certify.core.exception.CertifyException;
 import io.mosip.certify.entity.IarSession;
@@ -77,6 +78,18 @@ public class AccessTokenJwtUtil {
      */
     public String generateSignedJwt(String identityData, String scope, String clientId,
                                      String issuer, String audience, int expirySeconds) {
+        return generateSignedJwt(identityData, scope, clientId, issuer, audience, expirySeconds, null);
+    }
+
+    /**
+     * As {@link #generateSignedJwt(String, String, String, String, String, int)}, binding the token to a
+     * DPoP key when {@code dpopJkt} is given: the token then carries {@code cnf.jkt} (RFC 9449 §6.1), and
+     * the credential endpoint accepts it only with a DPoP proof signed by that key.
+     *
+     * @param dpopJkt RFC 7638 thumbprint of the client's DPoP key, or null for an unbound Bearer token
+     */
+    public String generateSignedJwt(String identityData, String scope, String clientId,
+                                     String issuer, String audience, int expirySeconds, String dpopJkt) {
         try {
             if (!StringUtils.hasText(identityData)) {
                 throw new CertifyException(ErrorConstants.INVALID_REQUEST, "Identity data is required");
@@ -99,6 +112,9 @@ public class AccessTokenJwtUtil {
             payload.put("exp", expiresAt);
             payload.put("client_id", clientId);
             payload.put("scope", scope);
+            if (StringUtils.hasText(dpopJkt)) {
+                payload.put(Constants.CONFIRMATION, Map.of(Constants.JKT, dpopJkt));
+            }
             log.debug("Added scope '{}' to JWT", scope);
 
             // Convert payload to JSON string

@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 import java.util.List;
 
+// OpenID4VCI 1.0 (12.2.4): credential_metadata members are omitted when unset, never sent as null.
+@JsonInclude(JsonInclude.Include.NON_NULL)
 @Data
 public class CredentialMetadataDTO {
 
@@ -11,6 +13,7 @@ public class CredentialMetadataDTO {
 
     private List<Claims> claims;
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @Data
     public static class Claims {
 

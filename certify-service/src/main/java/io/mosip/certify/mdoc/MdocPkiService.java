@@ -10,6 +10,7 @@ import io.mosip.certify.core.constants.ErrorConstants;
 import io.mosip.certify.core.constants.IssuerConstants;
 import io.mosip.certify.core.exception.CertifyException;
 import io.mosip.certify.entity.Issuer;
+import io.mosip.certify.utils.IssuerUrlUtil;
 import io.mosip.certify.utils.KeyManagerAppIdUtil;
 import io.mosip.kernel.core.keymanager.model.CertificateEntry;
 import io.mosip.kernel.keymanagerservice.dto.KeyPairGenerateRequestDto;
@@ -31,13 +32,18 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.Date;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -101,8 +107,20 @@ public class MdocPkiService {
     @Value("${mosip.certify.mdoc.certificate.issuer-alternative-name.uri:}")
     private String issuerAlternativeNameUri;
 
+    /**
+     * CRL distribution point written into IACA/DS certificates; {@code {issuerId}} is replaced per issuer.
+     * When blank, Certify's own CRL endpoint ({@code {domain}/issuers/{issuerId}/mdoc/crl}) is used,
+     * because ISO/IEC 18013-5 Table B.3 makes the extension mandatory on a DS certificate.
+     */
     @Value("${mosip.certify.mdoc.certificate.crl-distribution-point-uri:}")
     private String crlDistributionPointUri;
+
+    @Value("${mosip.certify.domain.url:}")
+    private String domainUrl;
+
+    /** How long each served CRL stays current (nextUpdate - thisUpdate); B.2 allows at most 90 days. */
+    @Value("${mosip.certify.mdoc.crl.validity-days:7}")
+    private int crlValidityDays;
 
     /**
      * Creates IACA + DS EC P-256 keys, rebuilds IACA→DS certificate chain, uploads to KeyManager.
@@ -192,8 +210,11 @@ public class MdocPkiService {
      * </ol>
      */
     public void ensureDocumentSignerCurrent(Issuer issuer) {
+        // Decided before the repair: re-certifying an outdated DS certificate gives it a fresh validity
+        // period on the same key, which must not stand in for rotating a key that is near expiry.
+        boolean rotationDue = isDsRotationDue(issuer);
         ensureIacaDsTrustChain(issuer);
-        if (!isDsRotationDue(issuer)) {
+        if (!rotationDue) {
             return;
         }
         log.info("Document Signer near expiry/expired for issuer {}; rotating on demand",
@@ -242,6 +263,7 @@ public class MdocPkiService {
             if (!isIssuedBy(dsCert, iacaCert)
                     || !verifiesWithIssuer(dsCert, iacaCert)
                     || !MdocCertificateFactory.hasIsoDsProfile(dsCert)
+                    || !MdocCertificateFactory.matchesDsProfileOptions(dsCert, profileOptions(issuerId))
                     || !authorityKeyMatchesIssuerSki(dsCert, iacaCert)) {
                 log.warn("DS cert for issuer {} needs rebuild (issuedByIaca={}, isoProfile={})",
                         issuerId,
@@ -307,6 +329,7 @@ public class MdocPkiService {
             if (isIssuedBy(dsCert, iacaCert)
                     && verifiesWithIssuer(dsCert, iacaCert)
                     && MdocCertificateFactory.hasIsoDsProfile(dsCert)
+                    && MdocCertificateFactory.matchesDsProfileOptions(dsCert, profileOptions(issuer.getIssuerId()))
                     && authorityKeyMatchesIssuerSki(dsCert, iacaCert)) {
                 return new MdocDsKeyMaterial(dsPrivateKey, dsCert);
             }
@@ -352,25 +375,8 @@ public class MdocPkiService {
         if (StringUtils.isNotBlank(issuer.getMdocDsAppId())) {
             ensureIacaDsTrustChain(issuer);
         }
-        String iacaAppId = issuer.getMdocIacaAppId();
-        String iacaRefId = StringUtils.defaultIfBlank(issuer.getMdocIacaRefId(), Constants.EC_SECP256R1_SIGN);
         try {
-            X509Certificate iacaCert = loadCertificate(iacaAppId, iacaRefId);
-            if (!isSelfSigned(iacaCert) || !MdocCertificateFactory.hasIsoIacaProfile(iacaCert)) {
-                log.warn("Exporting freshly rebuilt ISO-profile IACA for issuer {} "
-                                + "(selfSigned={}, isoProfile={})",
-                        issuer.getIssuerId(),
-                        isSelfSigned(iacaCert),
-                        MdocCertificateFactory.hasIsoIacaProfile(iacaCert));
-                rebuiltIacaByKey.remove(iacaAppId + "#" + iacaRefId);
-                iacaCert = rebuildAndUploadIaca(iacaAppId, iacaRefId, issuer.getIssuerId());
-            } else {
-                X509Certificate cached = rebuiltIacaByKey.get(iacaAppId + "#" + iacaRefId);
-                if (cached != null && MdocCertificateFactory.hasIsoIacaProfile(cached)) {
-                    iacaCert = cached;
-                }
-            }
-            return MdocCertificateFactory.toPem(iacaCert);
+            return MdocCertificateFactory.toPem(resolveIacaCertificate(issuer));
         } catch (CertifyException e) {
             throw e;
         } catch (Exception e) {
@@ -378,6 +384,63 @@ public class MdocPkiService {
             throw new CertifyException(ErrorConstants.MDOC_IACA_NOT_CONFIGURED,
                     "Failed to load IACA certificate for issuer: " + issuer.getIssuerId());
         }
+    }
+
+    /**
+     * Issues the IACA's current CRL (DER) for the CRL distribution point named in the issuer's
+     * certificates. Certify keeps no revocation list for DS certificates yet, so the CRL lists none;
+     * a reader can still establish that the DS certificate is not revoked (ISO/IEC 18013-5 12.8.3).
+     */
+    public byte[] exportCrl(Issuer issuer) {
+        if (issuer == null || StringUtils.isBlank(issuer.getMdocIacaAppId())) {
+            throw new CertifyException(ErrorConstants.MDOC_IACA_NOT_CONFIGURED,
+                    "Issuer is missing mdoc IACA KeyManager references; cannot issue a CRL");
+        }
+        if (StringUtils.isNotBlank(issuer.getMdocDsAppId())) {
+            ensureIacaDsTrustChain(issuer);
+        }
+        String iacaRefId = StringUtils.defaultIfBlank(issuer.getMdocIacaRefId(), Constants.EC_SECP256R1_SIGN);
+        try {
+            X509Certificate iacaCert = resolveIacaCertificate(issuer);
+            SignatureCertificate iacaMaterial = loadSignatureCertificate(issuer.getMdocIacaAppId(), iacaRefId);
+            Instant thisUpdate = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+            Instant nextUpdate = thisUpdate.plus(Math.max(1, Math.min(crlValidityDays, 90)), ChronoUnit.DAYS);
+            return MdocCertificateFactory.buildCrl(
+                    iacaMaterial.getCertificateEntry().getPrivateKey(),
+                    iacaCert,
+                    Date.from(thisUpdate),
+                    Date.from(nextUpdate),
+                    // Monotonic across reissues, as RFC 5280 5.2.3 requires of the CRL number.
+                    BigInteger.valueOf(thisUpdate.getEpochSecond()),
+                    List.of(),
+                    iacaMaterial.getProviderName());
+        } catch (CertifyException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("Failed to issue CRL for issuer {}", issuer.getIssuerId(), e);
+            throw new CertifyException(ErrorConstants.MDOC_IACA_NOT_CONFIGURED,
+                    "Failed to issue CRL for issuer: " + issuer.getIssuerId());
+        }
+    }
+
+    /** The IACA certificate verifiers trust: the persisted one when valid, else the rebuilt self-signed one. */
+    private X509Certificate resolveIacaCertificate(Issuer issuer) throws Exception {
+        String iacaAppId = issuer.getMdocIacaAppId();
+        String iacaRefId = StringUtils.defaultIfBlank(issuer.getMdocIacaRefId(), Constants.EC_SECP256R1_SIGN);
+        X509Certificate iacaCert = loadCertificate(iacaAppId, iacaRefId);
+        if (!isSelfSigned(iacaCert) || !MdocCertificateFactory.hasIsoIacaProfile(iacaCert)) {
+            log.warn("Using freshly rebuilt ISO-profile IACA for issuer {} (selfSigned={}, isoProfile={})",
+                    issuer.getIssuerId(),
+                    isSelfSigned(iacaCert),
+                    MdocCertificateFactory.hasIsoIacaProfile(iacaCert));
+            rebuiltIacaByKey.remove(iacaAppId + "#" + iacaRefId);
+            return rebuildAndUploadIaca(iacaAppId, iacaRefId, issuer.getIssuerId());
+        }
+        X509Certificate cached = rebuiltIacaByKey.get(iacaAppId + "#" + iacaRefId);
+        if (cached != null && MdocCertificateFactory.hasIsoIacaProfile(cached)) {
+            return cached;
+        }
+        return iacaCert;
     }
 
     private X509Certificate rebuildAndUploadIaca(String iacaAppId, String refId, String issuerId) throws Exception {
@@ -410,7 +473,7 @@ public class MdocPkiService {
                 now,
                 now.plusDays(iacaValidityDays),
                 iacaMaterial.getProviderName(),
-                profileOptions());
+                profileOptions(issuerId));
         uploadCertificate(iacaAppId, refId, iacaCert);
         rebuiltIacaByKey.put(cacheKey, iacaCert);
         return iacaCert;
@@ -454,14 +517,26 @@ public class MdocPkiService {
                 now,
                 now.plusDays(dsValidityDays),
                 iacaMaterial.getProviderName(),
-                profileOptions());
+                profileOptions(issuerId));
         uploadCertificate(dsAppId, dsRefId, dsCert);
         return dsCert;
     }
 
-    private MdocCertificateFactory.ProfileOptions profileOptions() {
-        return new MdocCertificateFactory.ProfileOptions(
-                issuerAlternativeNameEmail, issuerAlternativeNameUri, crlDistributionPointUri);
+    /**
+     * ISO/IEC 18013-5 Table B.3 makes the issuer alternative name and CRL distribution point mandatory
+     * on a DS certificate, so when they are not configured they default to the issuer's public URL and
+     * to Certify's own CRL endpoint.
+     */
+    MdocCertificateFactory.ProfileOptions profileOptions(String issuerId) {
+        String publicBase = StringUtils.isNotBlank(domainUrl) ? IssuerUrlUtil.trimTrailingSlash(domainUrl.trim()) : null;
+        String crlUri = StringUtils.isNotBlank(crlDistributionPointUri)
+                ? crlDistributionPointUri.trim().replace("{issuerId}", issuerId == null ? "" : issuerId)
+                : (publicBase == null || issuerId == null ? null : publicBase + "/issuers/" + issuerId + "/mdoc/crl");
+        String ianUri = issuerAlternativeNameUri;
+        if (StringUtils.isBlank(issuerAlternativeNameEmail) && StringUtils.isBlank(ianUri) && publicBase != null) {
+            ianUri = publicBase;
+        }
+        return new MdocCertificateFactory.ProfileOptions(issuerAlternativeNameEmail, ianUri, crlUri);
     }
 
     private static boolean authorityKeyMatchesIssuerSki(X509Certificate dsCert, X509Certificate iacaCert) {

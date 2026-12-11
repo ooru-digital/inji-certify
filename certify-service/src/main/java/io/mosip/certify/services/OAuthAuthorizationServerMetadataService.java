@@ -1,9 +1,12 @@
 package io.mosip.certify.services;
 
 import io.mosip.certify.core.dto.OAuthAuthorizationServerMetadataDTO;
+import io.mosip.certify.dpop.DpopProofValidator;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.util.Arrays;
 import java.util.List;
@@ -15,8 +18,22 @@ import java.util.List;
 @Service
 public class OAuthAuthorizationServerMetadataService {
 
+    private static final String AUTHORIZATION_CODE = "authorization_code";
+    private static final String CODE = "code";
+
     @Value("${mosip.certify.oauth.issuer:}")
     private String issuer;
+
+    /** Source of the DPoP algorithms advertised, so the metadata cannot drift from what is enforced. */
+    @Autowired(required = false)
+    private DpopProofValidator dpopProofValidator;
+
+    /**
+     * Optional. RFC 8414 section 2 requires an authorization_endpoint whenever authorization_code is
+     * advertised; a deployment that fronts Certify with one, or that must publish one, sets it here.
+     */
+    @Value("${mosip.certify.oauth.authorization-endpoint:}")
+    private String authorizationEndpoint;
 
     @Value("${mosip.certify.oauth.token-endpoint:}")
     private String tokenEndpoint;
@@ -51,11 +68,27 @@ public class OAuthAuthorizationServerMetadataService {
         metadata.setIssuer(issuer);
         metadata.setTokenEndpoint(tokenEndpoint);
         metadata.setJwksUri(jwksUri);
-        metadata.setGrantTypesSupported(parseCommaSeparatedValues(grantTypesSupported));
-        metadata.setResponseTypesSupported(parseCommaSeparatedValues(responseTypesSupported));
+
+        List<String> grantTypes = parseCommaSeparatedValues(grantTypesSupported);
+        List<String> responseTypes = parseCommaSeparatedValues(responseTypesSupported);
+        boolean hasAuthorizationEndpoint = StringUtils.hasText(authorizationEndpoint);
+        if (!hasAuthorizationEndpoint && !StringUtils.hasText(interactiveAuthorizationEndpoint)) {
+            // With nowhere to start an authorization, advertising the code grant would promise a flow
+            // that cannot run, and RFC 8414 section 2 would then require an authorization_endpoint.
+            grantTypes = grantTypes.stream().filter(g -> !AUTHORIZATION_CODE.equals(g.trim())).toList();
+            responseTypes = responseTypes.stream().filter(r -> !CODE.equals(r.trim())).toList();
+        }
+        if (hasAuthorizationEndpoint) {
+            metadata.setAuthorizationEndpoint(authorizationEndpoint.trim());
+        }
+        metadata.setGrantTypesSupported(grantTypes);
+        metadata.setResponseTypesSupported(responseTypes);
         metadata.setCodeChallengeMethodsSupported(parseCommaSeparatedValues(codeChallengeMethodsSupported));
         metadata.setInteractiveAuthorizationEndpoint(interactiveAuthorizationEndpoint);
         metadata.setRequireInteractiveAuthorizationRequest(requireInteractiveAuthorizationRequest);
+        if (dpopProofValidator != null && !dpopProofValidator.getAllowedAlgorithms().isEmpty()) {
+            metadata.setDpopSigningAlgValuesSupported(dpopProofValidator.getAllowedAlgorithms());
+        }
 
         log.debug("OAuth Authorization Server metadata built successfully for issuer: {}", issuer);
         return metadata;

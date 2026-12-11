@@ -6,6 +6,7 @@ import io.mosip.certify.core.spi.JwksService;
 import io.mosip.certify.core.spi.VCIssuanceService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,19 +33,29 @@ public class WellKnownController {
      * Default issuer metadata (backward compatible). Inji Wallet concatenates
      * {@code credential_issuer_host + /.well-known/openid-credential-issuer}.
      */
-    @GetMapping(value = "/.well-known/openid-credential-issuer", produces = "application/json")
-    public CredentialIssuerMetadataDTO getCredentialIssuerMetadata() {
-        return credentialConfigurationService.fetchWellKnownMetadata(null);
+    @GetMapping("/.well-known/openid-credential-issuer")
+    public ResponseEntity<CredentialIssuerMetadataDTO> getCredentialIssuerMetadata() {
+        return unsignedMetadata(credentialConfigurationService.fetchWellKnownMetadata(null));
     }
 
     /**
      * Per-issuer OID4VCI metadata. Wallet host is {@code {domain}/{issuerId}}, so this is
      * {@code GET /{issuerId}/.well-known/openid-credential-issuer}.
      */
-    @GetMapping(value = "/{issuerId}/.well-known/openid-credential-issuer", produces = "application/json")
-    public CredentialIssuerMetadataDTO getIssuerCredentialIssuerMetadata(
+    @GetMapping("/{issuerId}/.well-known/openid-credential-issuer")
+    public ResponseEntity<CredentialIssuerMetadataDTO> getIssuerCredentialIssuerMetadata(
             @PathVariable String issuerId) {
-        return credentialConfigurationService.fetchWellKnownMetadata(issuerId);
+        return unsignedMetadata(credentialConfigurationService.fetchWellKnownMetadata(issuerId));
+    }
+
+    /**
+     * Certify does not sign its metadata, so a wallet asking for {@code Accept: application/jwt}
+     * (OpenID4VCI 1.0 section 12.2.2) gets the unsigned JSON form, which the spec lets it fall back to.
+     * The content type is set on the response rather than through {@code produces}: with
+     * {@code produces}, such a request failed content negotiation and was answered 200 with an empty body.
+     */
+    private static ResponseEntity<CredentialIssuerMetadataDTO> unsignedMetadata(CredentialIssuerMetadataDTO metadata) {
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(metadata);
     }
 
     @GetMapping(value = "/.well-known/did.json", produces = "application/json")

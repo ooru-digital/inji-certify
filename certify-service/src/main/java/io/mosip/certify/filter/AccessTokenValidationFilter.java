@@ -23,7 +23,10 @@ import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
+
+import com.nimbusds.jwt.JWTParser;
 
 import io.mosip.certify.core.constants.Constants;
 import io.mosip.certify.core.constants.ErrorConstants;
@@ -66,6 +69,18 @@ public class AccessTokenValidationFilter extends OncePerRequestFilter {
     @Value("#{${mosip.certify.authn.filter-urls}}")
     private List<String> urlPatterns;
 
+    /**
+     * Certify's own authorization server (pre-authorized code and interactive flows) signs access tokens
+     * with certify's key and names itself as {@code iss}. Those tokens are verified against certify's own
+     * JWKS; every other token is verified against the configured external authorization server above.
+     */
+    @Value("${mosip.certify.oauth.issuer:}")
+    private String ownIssuer;
+    @Value("${mosip.certify.authn.own-tokens.jwk-set-uri:${mosip.certify.oauth.jwks-uri:}}")
+    private String ownJwkSetUri;
+    @Value("${mosip.certify.oauth.access-token.audience:}")
+    private String ownAudience;
+
     @Autowired
     private ParsedAccessToken parsedAccessToken;
 
@@ -73,6 +88,7 @@ public class AccessTokenValidationFilter extends OncePerRequestFilter {
     private DpopProofValidator dpopProofValidator;
 
     private NimbusJwtDecoder nimbusJwtDecoder;
+    private NimbusJwtDecoder ownTokenJwtDecoder;
 
     private boolean isJwt(String token) {
         return token.split("\\.").length == 3;
@@ -98,6 +114,47 @@ public class AccessTokenValidationFilter extends OncePerRequestFilter {
                             exp -> exp != null && exp.isAfter(Instant.now(Clock.systemUTC())))));
         }
         return nimbusJwtDecoder;
+    }
+
+    /** Decoder for access tokens certify issued itself; validated with the same claim rules. */
+    private NimbusJwtDecoder getOwnTokenJwtDecoder() {
+        if (ownTokenJwtDecoder == null) {
+            ownTokenJwtDecoder = NimbusJwtDecoder.withJwkSetUri(ownJwkSetUri).jwsAlgorithms((algo) -> {
+                algo.add(SignatureAlgorithm.ES256);
+                algo.add(SignatureAlgorithm.RS256);
+                algo.add(SignatureAlgorithm.PS256);
+            }).build();
+            ownTokenJwtDecoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
+                    new JwtTimestampValidator(),
+                    new JwtIssuerValidator(ownIssuer),
+                    new JwtClaimValidator<List<String>>(JwtClaimNames.AUD,
+                            aud -> aud != null && aud.stream().anyMatch(a ->
+                                    allowedAudiences.contains(a) || (StringUtils.hasText(ownAudience) && ownAudience.equals(a)))),
+                    new JwtClaimValidator<String>(JwtClaimNames.SUB, Objects::nonNull),
+                    new JwtClaimValidator<Instant>(JwtClaimNames.IAT,
+                            iat -> iat != null && iat.isBefore(Instant.now(Clock.systemUTC()))),
+                    new JwtClaimValidator<Instant>(JwtClaimNames.EXP,
+                            exp -> exp != null && exp.isAfter(Instant.now(Clock.systemUTC())))));
+        }
+        return ownTokenJwtDecoder;
+    }
+
+    /**
+     * Picks the decoder by the token's (not yet verified) {@code iss}: certify's own issuer when certify's
+     * authorization server is configured apart from the external one, the external one otherwise. The
+     * chosen decoder then verifies the signature and the issuer, so a forged {@code iss} gains nothing.
+     */
+    NimbusJwtDecoder decoderFor(String token) {
+        if (StringUtils.hasText(ownIssuer) && StringUtils.hasText(ownJwkSetUri) && !ownIssuer.equals(issuerUri)) {
+            try {
+                if (ownIssuer.equals(JWTParser.parse(token).getJWTClaimsSet().getIssuer())) {
+                    return getOwnTokenJwtDecoder();
+                }
+            } catch (java.text.ParseException e) {
+                // Not parseable: the default decoder rejects it with the usual error.
+            }
+        }
+        return getNimbusJwtDecoder();
     }
 
     @Override
@@ -126,7 +183,7 @@ public class AccessTokenValidationFilter extends OncePerRequestFilter {
             if (isJwt(token)) {
                 try {
                     //Verifies signature and claim predicates, If invalid throws exception
-                    Jwt jwt = getNimbusJwtDecoder().decode(token);
+                    Jwt jwt = decoderFor(token).decode(token);
                     enforceSchemeBinding(scheme, token, jwt, request);
 
                     parsedAccessToken.setClaims(new HashMap<>());

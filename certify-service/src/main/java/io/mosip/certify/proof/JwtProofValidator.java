@@ -152,7 +152,10 @@ public class JwtProofValidator implements ProofValidator {
             // if the proof contains issuer claim, then it should match with the client id ref: https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0-ID1.html#section-7.2.1.1-2.2.2.1
             // https://github.com/openid/OpenID4VCI/issues/349
             Set<String> requiredClaims = new HashSet<>(DEFAULT_REQUIRED_CLAIMS);
-            if(jwt.getJWTClaimsSet().getClaim("iss") != null) {
+            // A token with no client_id came from anonymous pre-authorized access, so there is no client
+            // identity to bind iss to. OpenID4VCI 1.0 section 8.2.1.1 asks the wallet to omit iss then;
+            // a wallet that sends one anyway is tolerated rather than matched against an empty value.
+            if(jwt.getJWTClaimsSet().getClaim("iss") != null && !StringUtils.isEmpty(clientId)) {
                 proofJwtClaimsBuilder.issuer(clientId);
             }
             if(jwt.getJWTClaimsSet().getClaim("exp") != null) {

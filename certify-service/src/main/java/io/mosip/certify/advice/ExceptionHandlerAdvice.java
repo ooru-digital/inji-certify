@@ -435,6 +435,9 @@ public class ExceptionHandlerAdvice extends ResponseEntityExceptionHandler imple
                 return "invalid_client";
             case "interaction_required":
                 return "interaction_required";
+            case "invalid_dpop_proof":
+                // RFC 9449 §5: a token request with a bad proof gets invalid_dpop_proof.
+                return "invalid_dpop_proof";
             case "invalid_redirect_uri":
             case "pkce_validation_failed":
             case "invalid_code_verifier":
@@ -456,6 +459,7 @@ public class ExceptionHandlerAdvice extends ResponseEntityExceptionHandler imple
             case "unsupported_grant_type":
             case "invalid_scope":
             case "interaction_required":
+            case "invalid_dpop_proof":
                 return HttpStatus.BAD_REQUEST;
             case "unauthorized_client":
                 return HttpStatus.FORBIDDEN;

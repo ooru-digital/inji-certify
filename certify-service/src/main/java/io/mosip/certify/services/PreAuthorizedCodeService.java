@@ -9,6 +9,7 @@ import io.mosip.certify.core.exception.CertifyException;
 import io.mosip.certify.core.exception.InvalidRequestException;
 import io.mosip.certify.core.spi.CredentialConfigurationService;
 import io.mosip.certify.core.util.CommonUtil;
+import io.mosip.certify.entity.Issuer;
 import io.mosip.certify.repository.CredentialConfigRepository;
 import io.mosip.certify.utils.AccessTokenJwtUtil;
 import jakarta.validation.ConstraintViolation;
@@ -42,6 +43,8 @@ public class PreAuthorizedCodeService {
 
     private final Validator validator;
 
+    private final IssuerResolver issuerResolver;
+
     @Value("${mosip.certify.identifier}")
     private String issuerIdentifier;
 
@@ -72,19 +75,40 @@ public class PreAuthorizedCodeService {
                                     ObjectMapper objectMapper,
                                     CredentialConfigurationService credentialConfigurationService,
                                     CredentialConfigRepository credentialConfigRepository,
-                                    Validator validator) {
+                                    Validator validator,
+                                    IssuerResolver issuerResolver) {
         this.vciCacheService = vciCacheService;
         this.accessTokenJwtUtil = accessTokenJwtUtil;
         this.objectMapper = objectMapper;
         this.credentialConfigurationService = credentialConfigurationService;
         this.credentialConfigRepository = credentialConfigRepository;
         this.validator = validator;
+        this.issuerResolver = issuerResolver;
     }
     private static final SecureRandom secureRandom = new SecureRandom();
     private static final String ALPHANUMERIC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
     public String generatePreAuthorizedCode(PreAuthorizedRequest request) {
-        validatePreAuthorizedRequest(request);
+        return generatePreAuthorizedCode(request, null);
+    }
+
+    /**
+     * Creates a pre-authorized credential offer for one issuer. The configuration must belong to that
+     * issuer, and the offer names that issuer's Credential Issuer Identifier (OpenID4VCI 1.0, 4.1.1), so a
+     * wallet reads the metadata that actually lists the configuration. A blank issuerId keeps the
+     * default-issuer behaviour.
+     */
+    public String generatePreAuthorizedCode(PreAuthorizedRequest request, String issuerId) {
+        String credentialIssuer = issuerIdentifier;
+        String metadataIssuerId = null;
+        if (StringUtils.hasText(issuerId)) {
+            Issuer issuer = issuerResolver.resolve(issuerId);
+            metadataIssuerId = issuer.getIssuerId();
+            if (StringUtils.hasText(issuer.getCredentialIssuerUrl())) {
+                credentialIssuer = issuer.getCredentialIssuerUrl();
+            }
+        }
+        validatePreAuthorizedRequest(request, metadataIssuerId);
         int expirySeconds = request.getExpiresIn() != null ? request.getExpiresIn() : defaultExpirySeconds;
         if (expirySeconds < minExpirySeconds || expirySeconds > maxExpirySeconds) {
             log.error("expires_in {} out of bounds [{}, {}]", expirySeconds, minExpirySeconds, maxExpirySeconds);
@@ -104,14 +128,14 @@ public class PreAuthorizedCodeService {
 
         vciCacheService.setPreAuthCodeData(preAuthCode, codeData);
 
-        CredentialOfferResponse offerResponse = buildCredentialOffer(request.getCredentialConfigurationId(), preAuthCode, request.getTxCode());
+        CredentialOfferResponse offerResponse = buildCredentialOffer(credentialIssuer, request.getCredentialConfigurationId(), preAuthCode, request.getTxCode());
         vciCacheService.setCredentialOffer(offerId, offerResponse);
 
         return buildCredentialOfferUri(offerId);
     }
 
-    private void validatePreAuthorizedRequest(PreAuthorizedRequest request) {
-        CredentialIssuerMetadataDTO metadata = credentialConfigurationService.fetchCredentialIssuerMetadata(null);
+    private void validatePreAuthorizedRequest(PreAuthorizedRequest request, String issuerId) {
+        CredentialIssuerMetadataDTO metadata = credentialConfigurationService.fetchCredentialIssuerMetadata(issuerId);
         Map<String, CredentialConfigurationSupportedDTO> supportedConfigs = metadata
                 .getCredentialConfigurationSupportedDTO();
 
@@ -226,7 +250,7 @@ public class PreAuthorizedCodeService {
                 "Failed to generate unique pre-authorized code after " + MAX_ATTEMPTS + " attempts");
     }
 
-    private CredentialOfferResponse buildCredentialOffer(String configId, String preAuthCode, String txnCode) {
+    private CredentialOfferResponse buildCredentialOffer(String credentialIssuer, String configId, String preAuthCode, String txnCode) {
         Grant.PreAuthorizedCodeGrantType grant = Grant.PreAuthorizedCodeGrantType.builder()
                 .preAuthorizedCode(preAuthCode)
                 .txCode(StringUtils.hasText(txnCode) ? buildTxCodeInfo(txnCode) : null).build();
@@ -234,7 +258,7 @@ public class PreAuthorizedCodeService {
         Grant grants = Grant.builder().preAuthorizedCode(grant).build();
 
         return CredentialOfferResponse.builder()
-                .credentialIssuer(issuerIdentifier)
+                .credentialIssuer(credentialIssuer)
                 .credentialConfigurationIds(Collections.singletonList(configId))
                 .grants(grants)
                 .build();
@@ -271,6 +295,17 @@ public class PreAuthorizedCodeService {
      * Exchange pre-authorized code for access token
      */
     public OAuthTokenResponse exchangePreAuthorizedCode(OAuthTokenRequest request) {
+        return exchangePreAuthorizedCode(request, null);
+    }
+
+    /**
+     * Exchange pre-authorized code for an access token, bound to the client's DPoP key when
+     * {@code dpopJkt} is given (RFC 9449 §5): the token then carries {@code cnf.jkt} and is
+     * issued with token_type DPoP.
+     *
+     * @param dpopJkt thumbprint of the key that signed the token request's DPoP proof, or null
+     */
+    public OAuthTokenResponse exchangePreAuthorizedCode(OAuthTokenRequest request, String dpopJkt) {
         Set<ConstraintViolation<OAuthTokenRequest>> violations =
                 validator.validate(request);
 
@@ -286,7 +321,7 @@ public class PreAuthorizedCodeService {
         validateTokenRequest(request, codeData);
 
         // Generate access token
-        String accessToken = generateAccessToken(codeData);
+        String accessToken = generateAccessToken(codeData, dpopJkt);
 
         long currentTime = System.currentTimeMillis();
 
@@ -301,7 +336,7 @@ public class PreAuthorizedCodeService {
 
         OAuthTokenResponse response = new OAuthTokenResponse();
         response.setAccessToken(accessToken);
-        response.setTokenType("Bearer");
+        response.setTokenType(StringUtils.hasText(dpopJkt) ? Constants.SCHEME_DPOP : Constants.SCHEME_BEARER);
         response.setExpiresIn(accessTokenExpirySeconds);
         return response;
     }
@@ -344,7 +379,7 @@ public class PreAuthorizedCodeService {
      * Generate a signed JWT access token for pre-authorized code flow.
      * Calls AccessTokenJwtUtil.generateSignedJwt directly with raw parameters.
      */
-    private String generateAccessToken(PreAuthCodeData codeData) {
+    private String generateAccessToken(PreAuthCodeData codeData, String dpopJkt) {
         try {
             String claimsJson = objectMapper.writeValueAsString(codeData.getClaims());
             String credentialConfigId = codeData.getCredentialConfigurationId();
@@ -378,7 +413,8 @@ public class PreAuthorizedCodeService {
                     "",
                     oauthIssuer,
                     oauthAudience,
-                    accessTokenExpirySeconds
+                    accessTokenExpirySeconds,
+                    dpopJkt
             );
         } catch (Exception e) {
             log.error("Failed to generate access token for pre-authorized code flow", e);

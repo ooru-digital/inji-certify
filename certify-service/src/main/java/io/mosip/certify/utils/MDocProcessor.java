@@ -28,11 +28,14 @@ import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.regex.Pattern;
 import java.util.*;
 import java.util.Map;
 import java.util.Optional;
@@ -56,6 +59,15 @@ public class MDocProcessor {
      */
     private static final DateTimeFormatter VALIDITY_INFO_DATETIME_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'");
+
+    private static final String MDL_NAMESPACE = "org.iso.18013.5.1";
+
+    /**
+     * mDL data elements ISO/IEC 18013-5 Table 5 types as bstr. A JSON template can only carry them as
+     * text, so they are written there base64 (or base64url, optionally as a data: URI) and decoded here.
+     */
+    private static final Set<String> MDL_BSTR_ELEMENTS = Set.of("portrait", "signature_usual_mark");
+    private static final Pattern MDL_BIOMETRIC_TEMPLATE = Pattern.compile("biometric_template_[a-z0-9]+(_[a-z0-9]+)*");
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -217,6 +229,7 @@ public class MDocProcessor {
             Map<Integer, byte[]> digestMap = new HashMap<>();
 
             for (Map<String, Object> element : elements) {
+                element = withIsoElementType(namespaceName, element);
                 // 1) Encode element (IssuerSignedItem) to CBOR
                 ByteArrayOutputStream innerBaos = new ByteArrayOutputStream();
                 new CborEncoder(innerBaos).encode(convertToDataItem(preprocessForCBOR(element)));
@@ -240,6 +253,42 @@ public class MDocProcessor {
         }
 
         return taggedNamespaces;
+    }
+
+    /**
+     * Returns the element with its value converted to the CBOR type ISO/IEC 18013-5 defines for it when
+     * the template could not express that type in JSON (byte strings). Other elements are returned as-is.
+     */
+    static Map<String, Object> withIsoElementType(String namespace, Map<String, Object> element) {
+        if (!MDL_NAMESPACE.equals(namespace)) {
+            return element;
+        }
+        Object identifier = element.get(Constants.ELEMENT_IDENTIFIER);
+        Object value = element.get(Constants.ELEMENT_VALUE);
+        if (!(identifier instanceof String id) || !(value instanceof String text)
+                || !(MDL_BSTR_ELEMENTS.contains(id) || MDL_BIOMETRIC_TEMPLATE.matcher(id).matches())) {
+            return element;
+        }
+        Map<String, Object> typed = new HashMap<>(element);
+        typed.put(Constants.ELEMENT_VALUE, decodeBase64Text(id, text));
+        return typed;
+    }
+
+    private static byte[] decodeBase64Text(String elementIdentifier, String text) {
+        String data = text.trim();
+        int comma = data.indexOf(',');
+        if (data.startsWith("data:") && comma > 0) {
+            data = data.substring(comma + 1);
+        }
+        data = data.replaceAll("\\s", "");
+        try {
+            return data.indexOf('-') >= 0 || data.indexOf('_') >= 0
+                    ? Base64.getUrlDecoder().decode(data)
+                    : Base64.getDecoder().decode(data);
+        } catch (IllegalArgumentException e) {
+            throw new CertifyException(ErrorConstants.MDOC_TEMPLATE_PROCESSING_FAILED,
+                    "mDL element '" + elementIdentifier + "' is a byte string and must be given as base64: " + e.getMessage());
+        }
     }
 
     public static byte[] encodeToCBOR(Object obj) throws Exception {
@@ -564,8 +613,73 @@ public class MDocProcessor {
      */
     public byte[] signMSOWithLocalDs(Map<String, Object> mso, MdocDsKeyMaterial keyMaterial,
                                      MdocLocalDsCoseSigner localDsCoseSigner) throws Exception {
+        roundValidityTimesForUnlinkability(mso, keyMaterial.certificate());
+        capValidUntilAtCertificateExpiry(mso, keyMaterial.certificate());
         byte[] cosePayload = encodeMsoAsCosePayload(mso);
         return localDsCoseSigner.sign(cosePayload, keyMaterial);
+    }
+
+    /**
+     * RFC 9901 section 10.1: precise issuance times let verifiers link credentials issued together, so
+     * signed, validFrom and validUntil are rounded down to the start of their UTC day. signed and validFrom
+     * are never moved before the document signer certificate's notBefore, since ISO/IEC 18013-5 9.3.1
+     * requires the MSO to be signed within the certificate's validity; on the day a new DS certificate is
+     * issued, that notBefore is the shared value instead.
+     */
+    @SuppressWarnings("unchecked")
+    static void roundValidityTimesForUnlinkability(Map<String, Object> mso, X509Certificate dsCertificate) {
+        if (mso == null || !(mso.get(Constants.VALIDITY_INFO) instanceof Map<?, ?> validityInfo)) {
+            return;
+        }
+        Instant notBefore = dsCertificate == null ? null : dsCertificate.getNotBefore().toInstant();
+        for (String field : List.of(Constants.SIGNED, VCDM2Constants.VALID_FROM, VCDM2Constants.VALID_UNTIL)) {
+            Object value = validityInfo.get(field);
+            Object text = value instanceof Map<?, ?> tagged ? tagged.get(Constants.__CBOR_VALUE) : value;
+            if (!(text instanceof String timeText)) {
+                continue;
+            }
+            Instant rounded;
+            try {
+                rounded = Instant.parse(timeText).truncatedTo(ChronoUnit.DAYS);
+            } catch (DateTimeParseException e) {
+                continue;
+            }
+            if (notBefore != null && !VCDM2Constants.VALID_UNTIL.equals(field) && rounded.isBefore(notBefore)) {
+                rounded = notBefore;
+            }
+            ((Map<String, Object>) validityInfo).put(field, createCBORTaggedDateTime(
+                    VALIDITY_INFO_DATETIME_FORMATTER.format(rounded.atZone(ZoneOffset.UTC))));
+        }
+    }
+
+    /**
+     * ISO/IEC 18013-5 9.3.1: a reader may reject an mdoc whose MSO validUntil is after the notAfter of
+     * the document signer certificate, so validUntil is brought back to that notAfter when it is later.
+     */
+    @SuppressWarnings("unchecked")
+    static void capValidUntilAtCertificateExpiry(Map<String, Object> mso, X509Certificate dsCertificate) {
+        if (mso == null || dsCertificate == null
+                || !(mso.get(Constants.VALIDITY_INFO) instanceof Map<?, ?> validityInfo)) {
+            return;
+        }
+        Object validUntil = validityInfo.get(VCDM2Constants.VALID_UNTIL);
+        Object text = validUntil instanceof Map<?, ?> tagged ? tagged.get(Constants.__CBOR_VALUE) : validUntil;
+        if (!(text instanceof String untilText)) {
+            return;
+        }
+        Instant notAfter = dsCertificate.getNotAfter().toInstant();
+        Instant until;
+        try {
+            until = Instant.parse(untilText);
+        } catch (DateTimeParseException e) {
+            return;
+        }
+        if (!until.isAfter(notAfter)) {
+            return;
+        }
+        String capped = VALIDITY_INFO_DATETIME_FORMATTER.format(notAfter.atZone(ZoneOffset.UTC));
+        log.info("Capping MSO validUntil {} at the document signer certificate's notAfter {}", untilText, capped);
+        ((Map<String, Object>) validityInfo).put(VCDM2Constants.VALID_UNTIL, createCBORTaggedDateTime(capped));
     }
 
     private MdocDsKeyMaterial loadDsKeyMaterialFromKeyManager(String appId, String refId) throws Exception {
