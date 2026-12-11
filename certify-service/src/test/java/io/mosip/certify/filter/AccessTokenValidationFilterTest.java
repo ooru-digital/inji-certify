@@ -358,4 +358,46 @@ class AccessTokenValidationFilterTest {
         claims.put(JwtClaimNames.EXP, Instant.now().plusSeconds(300));
         return claims;
     }
+
+    // ---- tokens issued by certify's own authorization server (pre-authorized code flow) ----
+
+    private static String unsignedJwt(String iss) {
+        java.util.Base64.Encoder b64 = java.util.Base64.getUrlEncoder().withoutPadding();
+        String header = b64.encodeToString("{\"alg\":\"RS256\"}".getBytes());
+        String payload = b64.encodeToString(("{\"iss\":\"" + iss + "\",\"sub\":\"s\"}").getBytes());
+        return header + "." + payload + ".c2ln";
+    }
+
+    @Test
+    void decoderFor_ownIssuerToken_usesCertifyJwks() {
+        ReflectionTestUtils.setField(filter, "ownIssuer", "https://engine.example.com");
+        ReflectionTestUtils.setField(filter, "ownJwkSetUri", "https://engine.example.com/v1/certify/.well-known/jwks.json");
+        NimbusJwtDecoder external = filter.decoderFor(unsignedJwt(TEST_ISSUER));
+        NimbusJwtDecoder own = filter.decoderFor(unsignedJwt("https://engine.example.com"));
+        assertNotSame(external, own);
+        assertSame(own, filter.decoderFor(unsignedJwt("https://engine.example.com")));
+        assertSame(external, filter.decoderFor(unsignedJwt("https://attacker.example.com")));
+    }
+
+    @Test
+    void decoderFor_ownIssuerNotConfigured_usesExternalJwks() {
+        NimbusJwtDecoder first = filter.decoderFor(unsignedJwt("https://engine.example.com"));
+        assertSame(first, filter.decoderFor(unsignedJwt(TEST_ISSUER)));
+    }
+
+    @Test
+    void decoderFor_ownIssuerSameAsExternal_usesExternalJwks() {
+        ReflectionTestUtils.setField(filter, "ownIssuer", TEST_ISSUER);
+        ReflectionTestUtils.setField(filter, "ownJwkSetUri", "https://engine.example.com/v1/certify/.well-known/jwks.json");
+        NimbusJwtDecoder first = filter.decoderFor(unsignedJwt(TEST_ISSUER));
+        assertSame(first, filter.decoderFor(unsignedJwt("https://other.example.com")));
+    }
+
+    @Test
+    void decoderFor_unparseableToken_usesExternalJwks() {
+        ReflectionTestUtils.setField(filter, "ownIssuer", "https://engine.example.com");
+        ReflectionTestUtils.setField(filter, "ownJwkSetUri", "https://engine.example.com/v1/certify/.well-known/jwks.json");
+        NimbusJwtDecoder external = filter.decoderFor(unsignedJwt(TEST_ISSUER));
+        assertSame(external, filter.decoderFor("not.a.jwt"));
+    }
 }
