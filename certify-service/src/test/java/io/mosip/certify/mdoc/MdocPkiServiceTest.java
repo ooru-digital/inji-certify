@@ -499,6 +499,11 @@ public class MdocPkiServiceTest {
         assertTrue(keyMaterial.certificate().getIssuerX500Principal().getName().contains("IACA-acme"));
         assertFalse(keyMaterial.certificate().getIssuerX500Principal().getName().contains("ROOT"));
         keyMaterial.certificate().verify(iacaKeyPair.getPublic());
+
+        // The store still returns the placeholder: the next issuance must reuse the DS built above,
+        // not build another (a fresh DS per credential makes MSO times the precise issuance time).
+        MdocDsKeyMaterial second = mdocPkiService.getDocumentSignerKeyMaterial(issuer);
+        assertEquals(keyMaterial.certificate(), second.certificate());
     }
 
     @Test

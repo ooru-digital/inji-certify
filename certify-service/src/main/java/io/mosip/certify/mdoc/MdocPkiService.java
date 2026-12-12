@@ -62,6 +62,13 @@ public class MdocPkiService {
      */
     private final ConcurrentHashMap<String, X509Certificate> rebuiltIacaByKey = new ConcurrentHashMap<>();
 
+    /**
+     * The same holds for DS certificates. Without this cache every issuance found the stale persisted
+     * DS, built a new one and embedded it, so each mdoc carried its own DS certificate and its MSO times
+     * (floored at the DS notBefore, capped at its notAfter) were the precise issuance time.
+     */
+    private final ConcurrentHashMap<String, X509Certificate> rebuiltDsByKey = new ConcurrentHashMap<>();
+
     @Autowired
     private KeymanagerService keymanagerService;
 
@@ -260,6 +267,9 @@ public class MdocPkiService {
             }
 
             X509Certificate dsCert = loadCertificate(dsAppId, dsRefId);
+            if (cachedRebuiltDs(dsAppId, dsRefId, dsCert, iacaCert, issuerId) != null) {
+                return;
+            }
             if (!isIssuedBy(dsCert, iacaCert)
                     || !verifiesWithIssuer(dsCert, iacaCert)
                     || !MdocCertificateFactory.hasIsoDsProfile(dsCert)
@@ -334,6 +344,10 @@ public class MdocPkiService {
                 return new MdocDsKeyMaterial(dsPrivateKey, dsCert);
             }
 
+            X509Certificate cachedDs = cachedRebuiltDs(dsAppId, dsRefId, dsCert, iacaCert, issuer.getIssuerId());
+            if (cachedDs != null) {
+                return new MdocDsKeyMaterial(dsPrivateKey, cachedDs);
+            }
             log.warn("Persisted DS cert for issuer {} is incomplete after repair; "
                             + "embedding in-memory rebuilt DS certificate in x5chain",
                     issuer.getIssuerId());
@@ -519,6 +533,7 @@ public class MdocPkiService {
                 iacaMaterial.getProviderName(),
                 profileOptions(issuerId));
         uploadCertificate(dsAppId, dsRefId, dsCert);
+        rebuiltDsByKey.put(dsAppId + "#" + dsRefId, dsCert);
         return dsCert;
     }
 
@@ -600,6 +615,34 @@ public class MdocPkiService {
                     "KeyManager returned incomplete signature certificate for " + appId + "/" + refId);
         }
         return certificate;
+    }
+
+    /**
+     * The DS certificate built earlier for this key, while it still fits: same public key as the
+     * persisted one (so no rotation since), issued by the current IACA, ISO profile and configured
+     * profile options, and within its validity. {@code null} otherwise.
+     */
+    private X509Certificate cachedRebuiltDs(String dsAppId, String dsRefId, X509Certificate persistedDs,
+                                            X509Certificate iacaCert, String issuerId) {
+        X509Certificate cached = rebuiltDsByKey.get(dsAppId + "#" + dsRefId);
+        if (cached == null || persistedDs == null
+                || !cached.getPublicKey().equals(persistedDs.getPublicKey())) {
+            return null;
+        }
+        try {
+            cached.checkValidity();
+            if (isIssuedBy(cached, iacaCert)
+                    && verifiesWithIssuer(cached, iacaCert)
+                    && MdocCertificateFactory.hasIsoDsProfile(cached)
+                    && MdocCertificateFactory.matchesDsProfileOptions(cached, profileOptions(issuerId))
+                    && authorityKeyMatchesIssuerSki(cached, iacaCert)) {
+                return cached;
+            }
+        } catch (Exception e) {
+            log.debug("Cached DS certificate for {} no longer usable: {}", dsAppId, e.getMessage());
+        }
+        rebuiltDsByKey.remove(dsAppId + "#" + dsRefId);
+        return null;
     }
 
     private X509Certificate loadCertificate(String appId, String refId) throws Exception {
