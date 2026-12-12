@@ -323,10 +323,34 @@ public class DpopProofValidator {
         String expected = normalizeConfiguredUri(domainUrl + request.getRequestURI());
         // RFC 9449 §4.3: compare ignoring query and fragment, which normalizeUri drops.
         String htu = normalizeProofHtu(getRequiredClaim(claims, HTU));
-        if (!expected.equals(htu)) {
-            log.error("DPoP htu mismatch. expected={} received={}", expected, htu);
-            throw new InvalidDpopHeaderException("DPoP proof htu does not match the request URI");
+        if (expected.equals(htu)) {
+            return;
         }
+        // The metadata advertises some endpoints (credential_endpoint) without the servlet
+        // prefix, and the proxy adds it on the way in: a wallet signs .../issuance/credential
+        // while Tomcat sees .../v1/certify/issuance/credential. Accept that public form too.
+        // It is still this deployment's host and the same handler, so the binding holds.
+        String publicPath = pathWithinServlet(request);
+        if (publicPath != null && normalizeConfiguredUri(domainUrl + publicPath).equals(htu)) {
+            return;
+        }
+        log.error("DPoP htu mismatch. expected={} received={}", expected, htu);
+        throw new InvalidDpopHeaderException("DPoP proof htu does not match the request URI");
+    }
+
+    /**
+     * The request path without the context and servlet path, or {@code null} when there is
+     * no such prefix to drop (nothing to compare beyond the full request URI).
+     */
+    private static String pathWithinServlet(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        String prefix = (request.getContextPath() == null ? "" : request.getContextPath())
+                + (request.getServletPath() == null ? "" : request.getServletPath());
+        if (uri == null || prefix.isEmpty() || !uri.startsWith(prefix) || uri.length() == prefix.length()) {
+            return null;
+        }
+        String rest = uri.substring(prefix.length());
+        return rest.startsWith("/") ? rest : null;
     }
 
     /**

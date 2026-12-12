@@ -121,6 +121,51 @@ class DpopProofValidatorTest {
                 "htu does not match");
     }
 
+    @Test
+    void should_accept_when_htuIsThePublicEndpointWithoutTheServletPrefix() throws Exception {
+        // Metadata advertises https://host/issuance/credential; the proxy forwards it to
+        // /v1/certify/issuance/credential, where /v1/certify is the servlet path.
+        request.setServletPath("/v1/certify");
+        JWTClaimsSet claims = defaultClaims()
+                .claim("htu", DOMAIN_URL + "/issuance/credential").build();
+        String proof = signProof(walletKey, claims, walletKey.toPublicJWK(), "dpop+jwt", JWSAlgorithm.ES256);
+
+        assertDoesNotThrow(() -> validator.validate(proof, ACCESS_TOKEN, boundClaims(walletJkt), request));
+    }
+
+    @Test
+    void should_reject_when_htuIsAnotherPathWithinTheServlet() throws Exception {
+        request.setServletPath("/v1/certify");
+        JWTClaimsSet claims = defaultClaims()
+                .claim("htu", DOMAIN_URL + "/issuance/vd12/credential").build();
+        String proof = signProof(walletKey, claims, walletKey.toPublicJWK(), "dpop+jwt", JWSAlgorithm.ES256);
+
+        assertInvalid(() -> validator.validate(proof, ACCESS_TOKEN, boundClaims(walletJkt), request),
+                "htu does not match");
+    }
+
+    @Test
+    void should_reject_when_publicHtuIsOnAnotherHost() throws Exception {
+        request.setServletPath("/v1/certify");
+        JWTClaimsSet claims = defaultClaims()
+                .claim("htu", "https://evil.example.com/issuance/credential").build();
+        String proof = signProof(walletKey, claims, walletKey.toPublicJWK(), "dpop+jwt", JWSAlgorithm.ES256);
+
+        assertInvalid(() -> validator.validate(proof, ACCESS_TOKEN, boundClaims(walletJkt), request),
+                "htu does not match");
+    }
+
+    @Test
+    void should_reject_when_publicHtuIsUsedWithoutAServletPrefix() throws Exception {
+        // No servlet path: the short form is a different resource, not an alias.
+        JWTClaimsSet claims = defaultClaims()
+                .claim("htu", DOMAIN_URL + "/issuance/credential").build();
+        String proof = signProof(walletKey, claims, walletKey.toPublicJWK(), "dpop+jwt", JWSAlgorithm.ES256);
+
+        assertInvalid(() -> validator.validate(proof, ACCESS_TOKEN, boundClaims(walletJkt), request),
+                "htu does not match");
+    }
+
     // ---------- structure ----------
 
     @Test

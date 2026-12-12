@@ -8,14 +8,14 @@ import io.mosip.certify.core.dto.PreAuthTransaction;
 import lombok.extern.slf4j.Slf4j;
 import org.json.JSONObject;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
 
 @Slf4j
 @Service
-@ConditionalOnProperty(value = "mosip.certify.integration.data-provider-plugin", havingValue = "PreAuthDataProviderPlugin")
+@ConditionalOnExpression("'${mosip.certify.integration.data-provider-plugin:}' == 'PreAuthDataProviderPlugin' or ('${mosip.certify.plugin-mode:}' == 'VCIssuance' and ${mosip.certify.pre-auth.local-issuance.enabled:false})")
 public class PreAuthIssuanceServiceImpl implements DataProviderPlugin {
 
     @Autowired

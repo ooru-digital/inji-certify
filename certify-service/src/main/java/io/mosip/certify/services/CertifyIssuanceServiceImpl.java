@@ -40,7 +40,7 @@ import org.json.JSONObject;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -57,7 +57,7 @@ import static io.mosip.certify.utils.VCIssuanceUtil.getScopeCredentialMapping;
 
 @Slf4j
 @Service
-@ConditionalOnProperty(value = "mosip.certify.plugin-mode", havingValue = "DataProvider")
+@ConditionalOnExpression("'${mosip.certify.plugin-mode:}' == 'DataProvider' or ('${mosip.certify.plugin-mode:}' == 'VCIssuance' and ${mosip.certify.pre-auth.local-issuance.enabled:false})")
 public class CertifyIssuanceServiceImpl implements VCIssuanceService {
 
     @Autowired

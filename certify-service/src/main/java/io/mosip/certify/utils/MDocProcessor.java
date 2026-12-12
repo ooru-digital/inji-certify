@@ -100,10 +100,9 @@ public class MDocProcessor {
                     (String) validity.get(VCDM2Constants.VALID_FROM),
                     "Missing validFrom"
             );
-            String signedValue = Objects.requireNonNull(
-                    (String) validity.get(Constants.SIGNED),
-                    "Missing signed"
-            );
+            // ISO/IEC 18013-5 9.1.2.4: the MSO always carries signed. Templates written before
+            // it was templated leave it out; it is then the signing time, as ${_signed} gives.
+            String signedValue = (String) validity.getOrDefault(Constants.SIGNED, "${_signed}");
             String validUntilValue = Objects.requireNonNull(
                     (String) validity.get(VCDM2Constants.VALID_UNTIL),
                     "Missing validUntil"

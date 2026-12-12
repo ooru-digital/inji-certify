@@ -76,6 +76,12 @@ public class VCIssuanceServiceImplTest {
     @Mock
     private DidDocumentService didDocumentService;
 
+    @Mock
+    private org.springframework.beans.factory.ObjectProvider<CertifyIssuanceServiceImpl> localIssuanceService;
+
+    @Mock
+    private CertifyIssuanceServiceImpl localIssuer;
+
     @InjectMocks
     private VCIssuanceServiceImpl issuanceService;
 
@@ -533,5 +539,47 @@ public class VCIssuanceServiceImplTest {
 
         CertifyException ex = assertThrows(CertifyException.class, () -> issuanceService.getCredential(request));
         assertEquals("PLUGIN_ERROR_CODE", ex.getErrorCode());
+    }
+
+    @Test
+    public void getCredential_preAuthorizedToken_usesLocalIssuance() throws Exception {
+        when(parsedAccessToken.isActive()).thenReturn(true);
+        when(localIssuanceService.getIfAvailable()).thenReturn(localIssuer);
+        when(vciCacheService.getPreAuthTransaction(TEST_ACCESS_TOKEN_HASH)).thenReturn(new PreAuthTransaction());
+        CredentialRequest req = createValidCredentialRequest(VCFormats.MSO_MDOC);
+        CredentialResponse expected = new CredentialResponse();
+        when(localIssuer.getCredential(req)).thenReturn(expected);
+
+        assertSame(expected, issuanceService.getCredential(req));
+        verifyNoInteractions(vcIssuancePlugin);
+    }
+
+    @Test
+    public void getCredential_tokenWithoutPreAuthTransaction_staysOnPluginPath() {
+        when(parsedAccessToken.isActive()).thenReturn(true);
+        when(parsedAccessToken.getClaims()).thenReturn(claimsFromAccessToken);
+        when(localIssuanceService.getIfAvailable()).thenReturn(localIssuer);
+        when(vciCacheService.getPreAuthTransaction(TEST_ACCESS_TOKEN_HASH)).thenReturn(null);
+        CredentialRequest req = new CredentialRequest();
+        req.setCredentialConfigId("unknown-config");
+        req.setProofs(Map.of());
+
+        CertifyException ex = assertThrows(CertifyException.class, () -> issuanceService.getCredential(req));
+        assertEquals(VCIErrorConstants.UNKNOWN_CREDENTIAL_CONFIGURATION, ex.getErrorCode());
+        verifyNoInteractions(localIssuer);
+    }
+
+    @Test
+    public void getCredential_localIssuanceDisabled_staysOnPluginPath() {
+        when(parsedAccessToken.isActive()).thenReturn(true);
+        when(parsedAccessToken.getClaims()).thenReturn(claimsFromAccessToken);
+        when(localIssuanceService.getIfAvailable()).thenReturn(null);
+        CredentialRequest req = new CredentialRequest();
+        req.setCredentialConfigId("unknown-config");
+        req.setProofs(Map.of());
+
+        CertifyException ex = assertThrows(CertifyException.class, () -> issuanceService.getCredential(req));
+        assertEquals(VCIErrorConstants.UNKNOWN_CREDENTIAL_CONFIGURATION, ex.getErrorCode());
+        verify(vciCacheService, never()).getPreAuthTransaction(anyString());
     }
 }

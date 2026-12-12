@@ -24,7 +24,9 @@ import io.mosip.certify.proof.ProofValidatorFactory;
 import io.mosip.certify.utils.VCIssuanceUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -32,6 +34,7 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @Service
+@Primary
 @ConditionalOnProperty(value = "mosip.certify.plugin-mode", havingValue = "VCIssuance")
 public class VCIssuanceServiceImpl implements VCIssuanceService {
 
@@ -59,12 +62,26 @@ public class VCIssuanceServiceImpl implements VCIssuanceService {
     @Autowired
     private DidDocumentService didDocumentService;
 
+    /**
+     * Present only when mosip.certify.pre-auth.local-issuance.enabled=true. The VCIssuance plugin
+     * fetches credentials from an external issuer for its own users; credentials for
+     * pre-authorized offers are built and signed by certify from the offer's claims instead.
+     */
+    @Autowired
+    private ObjectProvider<CertifyIssuanceServiceImpl> localIssuanceService;
+
     @Override
     public CredentialResponse getCredential(CredentialRequest credentialRequest) {
         List<VCResult<?>> vcResults = new ArrayList<>();
 
         if(!parsedAccessToken.isActive())
             throw new NotAuthenticatedException();
+
+        CertifyIssuanceServiceImpl localIssuer = localIssuanceService.getIfAvailable();
+        if (localIssuer != null && isPreAuthorizedToken()) {
+            log.info("Issuing credential for a pre-authorized offer with certify's own issuance");
+            return localIssuer.getCredential(credentialRequest);
+        }
 
         String scopeClaim = (String) parsedAccessToken.getClaims().getOrDefault("scope", "");
         Issuer issuer = issuerResolver.resolve(credentialRequest.getIssuerId(), scopeClaim,
@@ -141,6 +158,12 @@ public class VCIssuanceServiceImpl implements VCIssuanceService {
         auditWrapper.logAudit(Action.VC_ISSUANCE, ActionStatus.SUCCESS,
                 AuditHelper.buildAuditDto(accessTokenHash, "accessTokenHash"), null);
         return VCIssuanceUtil.getCredentialResponse(credentialConfigurationSupported.getFormat(), vcResults);
+    }
+
+    private boolean isPreAuthorizedToken() {
+        String accessTokenHash = parsedAccessToken.getAccessTokenHash();
+        return accessTokenHash != null && !accessTokenHash.isEmpty()
+                && vciCacheService.getPreAuthTransaction(accessTokenHash) != null;
     }
 
     @Override
